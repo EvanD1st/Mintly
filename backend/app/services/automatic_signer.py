@@ -19,7 +19,7 @@ from app.config import settings
 from app.services.networks import symbol
 from app.models import MintTask, MintAuthorization, AutomaticGrant, AutomaticNonce, Wallet, User, CopyRule, CopyWatch, CopyCheck
 from app.services import automatic, mint_instruction_cache
-from app.services.custody import CustodyVault, private_read
+from app.services.custody import CustodyVault, private_read, private_write
 from app.services.custody_accounts import verify_account, inspect_account, WalletApprovalChanged
 from app.services.pending_copy import after_approval, PendingSourceChanged
 from app.services.automatic_fees import quote_gas, maximum_fee, receipt_cost
