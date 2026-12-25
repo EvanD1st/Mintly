@@ -170,7 +170,7 @@ def installed_launcher_icons(version, release_archive):
 def dry_run(command, env, version):
     completed = subprocess.run(command + ["--dry-run", "--allow-asset-diffs"],
                                env=env, check=True, stdout=subprocess.PIPE, text=True)
-    payload = json.loads(completed.stdout)
+    payload = shorebird_json(completed.stdout, 'dry-run', {'status', 'data'})
     result = payload.get('data', {})
     if (payload.get('status') != 'success' or result.get('dry_run') is not True
             or result.get('release_version') != version
@@ -178,6 +178,30 @@ def dry_run(command, env, version):
             or not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', result.get('app_id', ''))):
         raise ValueError('Dry-run did not confirm the requested release identity')
     return result
+
+
+def shorebird_json(output, operation, required_keys):
+    """Read Shorebird's JSON result even when its progress text shares stdout."""
+    if not isinstance(output, str):
+        raise ValueError(f'Shorebird {operation} did not return expected JSON')
+    decoder = json.JSONDecoder()
+    matches = []
+    start = 0
+    while True:
+        start = output.find('{', start)
+        if start < 0:
+            break
+        try:
+            value, _ = decoder.raw_decode(output, start)
+        except json.JSONDecodeError:
+            start += 1
+            continue
+        if isinstance(value, dict) and required_keys.issubset(value):
+            matches.append(value)
+        start += 1
+    if not matches:
+        raise ValueError(f'Shorebird {operation} did not return expected JSON')
+    return matches[-1]
 
 
 def release_bundle(release, scratch):
@@ -192,7 +216,7 @@ def release_bundle(release, scratch):
                 "?arch=aab&platform=android")
     completed = subprocess.run(['shorebird', 'api', 'GET', endpoint], check=True,
                                stdout=subprocess.PIPE, text=True)
-    artifacts = json.loads(completed.stdout).get('artifacts', [])
+    artifacts = shorebird_json(completed.stdout, 'artifact metadata', {'artifacts'}).get('artifacts', [])
     if len(artifacts) != 1:
         raise ValueError('Expected exactly one original Android AAB artifact')
     artifact = artifacts[0]

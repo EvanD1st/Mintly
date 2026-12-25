@@ -58,6 +58,18 @@ class AssetGuardTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][-2:], ['--dry-run', '--allow-asset-diffs'])
             self.assertEqual(run.call_args.kwargs['stdout'], ota.subprocess.PIPE)
 
+    def test_dry_run_finds_json_after_cli_progress_text(self):
+        payload = json.dumps({'status': 'success', 'data': self.release})
+        output = SimpleNamespace(stdout='\nPreparing patch artifacts...\n' + payload + '\n')
+        with patch.object(ota.subprocess, 'run', return_value=output):
+            self.assertEqual(ota.dry_run(['shorebird', '--json'], {}, '1.1.4+7'), self.release)
+
+    def test_dry_run_fails_closed_without_expected_json(self):
+        output = SimpleNamespace(stdout='Preparing patch artifacts...\nno result')
+        with patch.object(ota.subprocess, 'run', return_value=output):
+            with self.assertRaisesRegex(ValueError, 'did not return expected JSON'):
+                ota.dry_run(['shorebird', '--json'], {}, '1.1.4+7')
+
     def test_dry_run_rejects_an_unconfirmed_or_different_release(self):
         for changes in ({'dry_run': False}, {'release_version': '1.1.3+6'},
                         {'release_id': True}, {'app_id': '../../different-app'}):
@@ -77,7 +89,8 @@ class AssetGuardTests(unittest.TestCase):
                     'size': len(original), 'hash': hashlib.sha256(original).hexdigest(),
                     'url': 'https://artifacts.example/original?signature=disposable',
                     **(metadata_changes or {})}
-        metadata = SimpleNamespace(stdout=json.dumps({'artifacts': [artifact] * (2 if duplicate else 1)}))
+        metadata = SimpleNamespace(stdout='Fetching release metadata...\n' + json.dumps(
+            {'artifacts': [artifact] * (2 if duplicate else 1)}))
         with tempfile.TemporaryDirectory() as scratch:
             with patch.object(ota.subprocess, 'run', return_value=metadata) as run, \
                     patch.object(ota, 'urlopen', return_value=io.BytesIO(original if body is None else body)) as download:
