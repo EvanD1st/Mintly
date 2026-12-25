@@ -37,6 +37,8 @@ COMPOSE=("${DOCKER[@]}" compose --env-file "$MINTLY_ENV_FILE" -f "$RELEASE_DIR/b
 export MINTLY_OPENSEA_DIR="$APP_DIR/shared/opensea"
 mkdir -p "$MINTLY_OPENSEA_DIR"
 if [[ -f "$APP_DIR/shared/custody.env" ]]; then
+    export CUSTODY_POLICY_UPDATES_HOST_DIR="${CUSTODY_POLICY_UPDATES_HOST_DIR:-$APP_DIR/shared/custody-policy-updates}"
+    sudo -n install -d -o 10001 -g 10001 -m 700 "$CUSTODY_POLICY_UPDATES_HOST_DIR"
     export MINTLY_OPENSEA_AUTO_RENEW=false
     # Provisioned key is operator-managed; isolated UID/GID 10001 services only read it.
     sudo -n chgrp 10001 "$MINTLY_OPENSEA_DIR"

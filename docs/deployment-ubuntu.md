@@ -84,7 +84,10 @@ paths to the host-loopback listener on port 18768. The signer has no host port.
 
 `~/Mintly/shared/custody.env` selects Robinhood 4663 and protected paths under
 `/srv/mintly-custody`. Normal deployments preserve these services when this
-configuration exists. They do not start the automatic spending worker.
+configuration exists. The signer now uses a separate mode-0700
+`/srv/mintly-custody/policy-updates` directory for owner-confirmed account
+adapter changes; encrypted keystores remain on the read-only vault mount. They
+do not start the automatic spending worker.
 `CUSTODY_TASK_ARMING` defaults to false, so the API rejects new automatic tasks
 while the service is staged. Importing a key does not itself enable minting.
 

@@ -4,6 +4,7 @@ Run as a separate user/container with vault mounts unavailable to API/worker.
 """
 import hmac
 import copy
+import logging
 import os
 import time
 import uuid
@@ -27,6 +28,7 @@ from app.services.mint_plans import aware
 from app.services.opensea import OpenSeaUnavailable
 
 app = FastAPI(title='Mintly isolated custody signer', docs_url=None, redoc_url=None, openapi_url=None)
+logger = logging.getLogger(__name__)
 
 # Unsigned execution data only. Restart/expiry falls back to full preparation.
 _preflights = {}
@@ -862,8 +864,8 @@ async def _renew_policy_adapter(grant_id: str, db):
         await adapter_change_guard(db, grant)
         vault = CustodyVault()
         old_policy = vault.policy(grant)
-        policy_path = vault.root / f'{grant.id}.policy.json'
-        backup_path = vault.root / f'{grant.id}.policy.json.previous'
+        policy_path = vault.policy_path(grant.id, for_update=True)
+        backup_path = vault.policy_backup_path(grant.id, for_update=True)
         web3 = await automatic.provider_for(grant.chain_id)
         try:
             adapter = await inspect_account(web3, grant.account, 'eip7702-direct')
@@ -898,6 +900,7 @@ async def _renew_policy_adapter(grant_id: str, db):
     except HTTPException:
         raise
     except Exception:
+        logger.exception('Adapter policy update failed for grant %s on chain %s', grant.id, grant.chain_id)
         await db.rollback()
         raise HTTPException(409, 'Signing policy update failed; no mint was sent. Review signer policy state.') from None
 
@@ -919,8 +922,8 @@ async def _rollback_policy_adapter(grant_id: str, db):
     try:
         await adapter_change_guard(db, grant)
         vault = CustodyVault()
-        path = vault.root / f'{grant.id}.policy.json'
-        backup = vault.root / f'{grant.id}.policy.json.previous'
+        path = vault.policy_path(grant.id, for_update=True)
+        backup = vault.policy_backup_path(grant.id, for_update=True)
         if not backup.exists():
             raise HTTPException(404, 'No previous signing policy is available for rollback.')
         current = vault.policy(grant)
@@ -941,6 +944,7 @@ async def _rollback_policy_adapter(grant_id: str, db):
     except HTTPException:
         raise
     except Exception:
+        logger.exception('Adapter policy rollback failed for grant %s on chain %s', grant.id, grant.chain_id)
         await db.rollback()
         raise HTTPException(409, 'Signing policy rollback failed. Operator review is required.') from None
 

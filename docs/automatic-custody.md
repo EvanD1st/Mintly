@@ -76,9 +76,11 @@ decryption secret. This implementation is not HSM-backed or externally audited.
 - The signer mounts the keystores, password and durable signing journal. The
   dedicated import service also mounts the vault (writable) and password, but
   never the signing journal.
-  Signer policy files are independently provisioned and their hashes are bound
-  to database metadata. The journal tracks maximum liabilities independently of
-  mutable application budget counters.
+  The signer reads provisioned keys and policies from the vault read-only. Owner-
+  confirmed adapter changes go to a separate private writable policy overlay;
+  the signer never needs write access to encrypted keystores. Policy hashes stay
+  bound to database metadata. The journal tracks maximum liabilities independently
+  of mutable application budget counters.
 - The worker has only a scoped service token. Its signing request is a saved task
   ID; the signer independently loads and validates authorization and calldata.
   Signed transactions are broadcastable, so the application database and its
@@ -94,7 +96,8 @@ overlay and forces `ENABLE_CUSTODIAL_AUTOMATIC=false`.
    `007_automatic_execution` (`alembic upgrade head`). Keep `DEBUG=false`.
 2. Reserve service UID/GID 10001 for the signer. Create separate directories,
    owned by that UID/GID and mode 0700, outside the repository:
-   `/srv/mintly-custody/{vault,password,token,journal}`. The journal must be on
+   `/srv/mintly-custody/{vault,policy-updates,password,token,journal}`. The
+   policy-updates directory is signer-owned and mode 0700. The journal must be on
    persistent local storage, not tmpfs or an ephemeral container layer.
 3. Generate independent secrets directly into files without printing them. Run
    this as UID 10001 on the signer host, after creating those directories:
@@ -113,7 +116,7 @@ overlay and forces `ENABLE_CUSTODIAL_AUTOMATIC=false`.
 
 4. Add the non-key settings in `backend/.env.custody.example` to the protected
    operator environment. Set a verified HTTPS **Ethereum Sepolia** RPC and the
-   four directory paths. Keep the existing strong app and PostgreSQL secrets.
+   five directory paths. Keep the existing strong app and PostgreSQL secrets.
    `MINTLY_ENV_FILE` identifies the app env file, also passed to Compose's
    `--env-file` for variable interpolation. Never place a wallet key or the
    keystore password value in that environment file.
@@ -276,10 +279,10 @@ scope. Its budget is additional authority, so account for any other enabled or
 uncertain policies. Disable the old policy and reconcile signed transactions
 before replacing it. No endpoint enlarges an existing signer policy.
 
-Protect and back up encrypted keystores, independent policy files, the signer
-journal and application DB consistently. Keep password recovery material separate
-from encrypted backups. Do not roll back only the journal or DB to reset spending
-or nonce history. Restores must reconcile saved hashes/nonces against the chain
+Protect and back up encrypted keystores, independent policy files, the policy
+updates directory, signer journal and application DB consistently. Keep password
+recovery material separate from encrypted backups. Do not roll back only the
+journal or DB to reset spending or nonce history. Restores must reconcile saved hashes/nonces against the chain
 before the scheduler starts. Losing the password makes the encrypted key
 unrecoverable; losing the journal requires manual reconciliation, not a blank
 replacement. Restrict host access, disable swap or use encrypted swap, avoid core

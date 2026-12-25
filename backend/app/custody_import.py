@@ -271,12 +271,12 @@ async def store_import(req, user, db):
     del account, password
     grants = []
     for policy in policies:
-        policy_path = vault.root / f'{policy["grant_id"]}.policy.json'
+        policy_path = vault.policy_path(policy['grant_id'])
         if policy_path.exists():
             if json.loads(private_read(policy_path)) != policy:
                 raise ValueError('Conflicting policy file')
         else:
-            private_write(policy_path, json.dumps(policy, sort_keys=True))
+            private_write(vault.root / f'{policy["grant_id"]}.policy.json', json.dumps(policy, sort_keys=True))
         grant = AutomaticGrant(id=policy['grant_id'],user_id=user.id,wallet_id=wallet.id,
             chain_id=policy['chain_id'],account=wallet.address,context_hash=automatic.digest(policy),
             expires_at=req.expires_at,scope={k:policy[k] for k in ('contracts','mint_kinds','max_task_wei','collection_scope') if k in policy},

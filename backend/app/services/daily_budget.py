@@ -128,7 +128,7 @@ async def backfill_private(journal, vault, user_id, web3=None, chain_id=None, cu
     for entry in rows:
         if currency is not None and symbol(entry['chain']) != currency: continue
         policy_id = str(uuid.UUID(entry['policy']))
-        policy = json.loads(private_read(vault.root / f'{policy_id}.policy.json'))
+        policy = json.loads(private_read(vault.policy_path(policy_id)))
         if policy['grant_id'] != policy_id or policy['account'].lower() != entry['address'].lower() or policy['chain_id'] != entry['chain']:
             raise ValueError('Historical signing policy identity differs')
         if policy['user_id'] != user_id:

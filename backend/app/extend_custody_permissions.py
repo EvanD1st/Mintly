@@ -109,7 +109,7 @@ async def extend(db,vault,journal,*,until,operation_id,reference,apply=False,now
     committed=False
     try:
         for grant,old,new,expiry in grants:
-            replace_private(vault.root/(grant.id+'.policy.json'),json.dumps(new,sort_keys=True))
+            replace_private(vault.policy_path(grant.id,for_update=True),json.dumps(new,sort_keys=True))
             grant.expires_at=expiry;grant.context_hash=automatic.digest(new)
         if failpoint:failpoint('policies_written')
         for rule,_,new,expiry in rules:
@@ -143,7 +143,7 @@ async def extend(db,vault,journal,*,until,operation_id,reference,apply=False,now
         journal.rollback()
         if not committed:
             for grant,old,_,_ in grants:
-                replace_private(vault.root/(grant.id+'.policy.json'),json.dumps(old,sort_keys=True))
+                replace_private(vault.policy_path(grant.id,for_update=True),json.dumps(old,sort_keys=True))
             await db.rollback()
             snapshots['status']='rolled_back'
         else:

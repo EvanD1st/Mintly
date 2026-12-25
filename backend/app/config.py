@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     AUTOMATIC_SIGNER_URL: str = 'http://127.0.0.1:18766'
     AUTOMATIC_SIGNER_TOKEN_FILE: str = ''
     CUSTODY_VAULT_DIR: str = ''  # mounted only in signer container
+    CUSTODY_POLICY_UPDATES_DIR: str = ''  # signer-only writable adapter-policy overlay
     CUSTODY_PASSWORD_FILE: str = ''  # independent runtime secret mount
     CUSTODY_JOURNAL_FILE: str = ''  # signer-only durable journal
     AUTOMATIC_CONFIRMATIONS: int = 2

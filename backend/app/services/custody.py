@@ -49,14 +49,37 @@ def private_write(path, value):
 class CustodyVault:
     def __init__(self):
         self.root = Path(settings.CUSTODY_VAULT_DIR)
+        self.policy_updates = (Path(settings.CUSTODY_POLICY_UPDATES_DIR)
+                               if settings.CUSTODY_POLICY_UPDATES_DIR else None)
         if not settings.CUSTODY_VAULT_DIR or not settings.CUSTODY_PASSWORD_FILE or not settings.CUSTODY_JOURNAL_FILE:
             raise ValueError('Signer vault, password and durable journal must be configured separately')
+        if self.policy_updates is not None:
+            if self.policy_updates.is_symlink() or not self.policy_updates.is_dir():
+                raise ValueError('Signer policy-update directory is unavailable')
+            if os.name != 'nt':
+                info = self.policy_updates.stat()
+                if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    raise ValueError('Signer policy-update directory must be private to the signer service')
         if os.name == 'nt' and settings.APP_ENV == 'production':
             raise ValueError('Production signer isolation requires the documented Linux service/container')
 
+    def policy_path(self, grant_id, *, for_update=False):
+        policy_id = str(uuid.UUID(grant_id))
+        base_path = self.root / f'{policy_id}.policy.json'
+        if self.policy_updates is None:
+            return base_path
+        update_path = self.policy_updates / base_path.name
+        if for_update or update_path.exists():
+            return update_path
+        return base_path
+
+    def policy_backup_path(self, grant_id, *, for_update=False):
+        path = self.policy_path(grant_id, for_update=for_update)
+        return path.with_name(path.name + '.previous')
+
     def policy(self, grant):
         policy_id = str(uuid.UUID(grant.id))
-        policy = json.loads(private_read(self.root / f'{policy_id}.policy.json'))
+        policy = json.loads(private_read(self.policy_path(policy_id)))
         if (digest(policy) != grant.context_hash or policy['grant_id'] != grant.id
                 or policy['user_id'] != grant.user_id or policy['wallet_id'] != grant.wallet_id
                 or policy['account'].lower() != grant.account.lower() or policy['chain_id'] != grant.chain_id
