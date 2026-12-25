@@ -82,7 +82,8 @@ class _MainShellState extends ConsumerState<MainShell>
       final updates = rows is List
           ? rows.whereType<Map>().map(Map<String, dynamic>.from).toList()
           : <Map<String, dynamic>>[];
-      _adapterPromptHandled = result['complete'] == true || updates.isNotEmpty;
+      var allResolved = updates.isEmpty && result['complete'] == true;
+      var resolvedCount = 0;
       for (final update in updates) {
         if (!mounted ||
             ref.read(apiServiceProvider).userId != owner ||
@@ -133,8 +134,9 @@ class _MainShellState extends ConsumerState<MainShell>
               ),
             ),
           );
+          resolvedCount++;
         } catch (error) {
-          _adapterPromptHandled = false;
+          allResolved = false;
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text('$network approval update failed: $error')),
@@ -143,6 +145,8 @@ class _MainShellState extends ConsumerState<MainShell>
           break;
         }
       }
+      if (updates.isNotEmpty) allResolved = resolvedCount == updates.length;
+      _adapterPromptHandled = allResolved;
     } catch (_) {
       // A failed readiness check leaves the normal app usable and retries later.
     } finally {
@@ -283,6 +287,7 @@ class _MainShellState extends ConsumerState<MainShell>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _autoPromptHandled = false;
+      _adapterPromptHandled = false;
     }
     if (state == AppLifecycleState.resumed) {
       ref.read(mintlyProvider.notifier).loadInitialData();

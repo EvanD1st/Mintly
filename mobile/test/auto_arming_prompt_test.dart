@@ -204,6 +204,30 @@ void main() {
     expect(find.text('Turn on Auto-Arming'), findsOneWidget);
     expect(api.renewedAdapters, isEmpty);
   });
+  testWidgets('approval popup returns after Later until confirmed', (tester) async {
+    final api = PromptApi()
+      ..adapterUpdates = [
+        {
+          'grant_id': 'ink-grant',
+          'network': 'Ink',
+          'wallet_label': 'Jenny wallet',
+        },
+      ];
+    await open(tester, api);
+    await tester.tap(find.text('Later'));
+    await tester.pumpAndSettle();
+    if (find.byTooltip('Close Auto-Arming').evaluate().isNotEmpty) {
+      await tester.tap(find.byTooltip('Close Auto-Arming'));
+      await tester.pumpAndSettle();
+    }
+    await resume(tester);
+    expect(find.text('Update Ink signing approval?'), findsOneWidget);
+    await tester.tap(find.text('Confirm Ink update'));
+    await tester.pumpAndSettle();
+    expect(api.renewedAdapters, ['ink-grant']);
+    await resume(tester);
+    expect(find.text('Update Ink signing approval?'), findsNothing);
+  });
   testWidgets('failed enable stays in popup and retries the same request', (
     tester,
   ) async {
