@@ -25,6 +25,8 @@ class _MainShellState extends ConsumerState<MainShell>
   bool _openingNotices = true;
   bool _autoPromptPresented = false;
   bool _autoPromptHandled = false, _autoPromptChecking = false;
+  bool _adapterPromptHandled = false, _adapterPromptChecking = false;
+  bool _todayPromptSequenceChecking = false;
 
   @override
   void initState() {
@@ -33,21 +35,119 @@ class _MainShellState extends ConsumerState<MainShell>
     PushService.instance.todayRequests.addListener(_openToday);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        await _showAutoArmingPrompt(opening: true);
+        await _showTodayPrompts(opening: true);
         if (mounted && !_autoPromptPresented) await _showCopyUpdate();
       } finally {
         _openingNotices = false;
-        if (mounted) _showAutoArmingPrompt();
+        if (mounted) _showTodayPrompts();
       }
     });
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _showAutoArmingPrompt();
-    });
+  Future<void> _showTodayPrompts({bool opening = false}) async {
+    if (!mounted || _todayPromptSequenceChecking) return;
+    _todayPromptSequenceChecking = true;
+    try {
+      await _showSignerAdapterPrompt();
+      if (mounted) await _showAutoArmingPrompt(opening: opening);
+    } finally {
+      _todayPromptSequenceChecking = false;
+    }
+  }
+
+  Future<void> _showSignerAdapterPrompt() async {
+    if (!mounted ||
+        _adapterPromptHandled ||
+        _adapterPromptChecking ||
+        _currentIndex != 0 ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final api = ref.read(apiServiceProvider);
+    final owner = api.userId;
+    if (owner.isEmpty || api.screenLocked) return;
+    _adapterPromptChecking = true;
+    try {
+      final result = await api.fetchSignerAdapterUpdates();
+      if (!mounted ||
+          ref.read(apiServiceProvider).userId != owner ||
+          ref.read(apiServiceProvider).screenLocked ||
+          _currentIndex != 0 ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final rows = result['updates'];
+      final updates = rows is List
+          ? rows.whereType<Map>().map(Map<String, dynamic>.from).toList()
+          : <Map<String, dynamic>>[];
+      _adapterPromptHandled = result['complete'] == true || updates.isNotEmpty;
+      for (final update in updates) {
+        if (!mounted ||
+            ref.read(apiServiceProvider).userId != owner ||
+            ref.read(apiServiceProvider).screenLocked) {
+          return;
+        }
+        final network = '${update['network'] ?? 'this network'}';
+        final wallet = '${update['wallet_label'] ?? 'Your wallet'}';
+        final confirmed = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          animationStyle: const AnimationStyle(
+            duration: Duration(milliseconds: 240),
+            reverseDuration: Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+          ),
+          builder: (context) => AlertDialog(
+            title: Text('Update $network signing approval?'),
+            content: Text(
+              '$wallet has a signing setup that no longer matches its $network approval. Confirm to update that network approval. Your saved key, collection scope, spending limits and expiry stay the same. This does not send a mint.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Later'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text('Confirm $network update'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) break;
+        if (ref.read(apiServiceProvider).userId != owner ||
+            api.screenLocked) {
+          return;
+        }
+        try {
+          await api.renewSignerAdapterPolicy('${update['grant_id']}');
+          if (!mounted || ref.read(apiServiceProvider).userId != owner) return;
+          await ref.read(mintlyProvider.notifier).loadInitialData();
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '$network signing approval updated. Review the mint again before arming.',
+              ),
+            ),
+          );
+        } catch (error) {
+          _adapterPromptHandled = false;
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('$network approval update failed: $error')),
+            );
+          }
+          break;
+        }
+      }
+    } catch (_) {
+      // A failed readiness check leaves the normal app usable and retries later.
+    } finally {
+      _adapterPromptChecking = false;
+    }
   }
 
   Future<void> _showAutoArmingPrompt({bool opening = false}) async {
@@ -189,7 +289,7 @@ class _MainShellState extends ConsumerState<MainShell>
       ref.invalidate(networkBudgetsProvider);
       ref.invalidate(collectionArtworkProvider);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _showAutoArmingPrompt();
+        if (mounted) _showTodayPrompts();
       });
     }
   }
@@ -212,7 +312,7 @@ class _MainShellState extends ConsumerState<MainShell>
     if (index == 1) ref.read(mintlyProvider.notifier).loadInitialData();
     if (index == 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _showAutoArmingPrompt();
+        if (mounted) _showTodayPrompts();
       });
     }
   }
@@ -222,10 +322,14 @@ class _MainShellState extends ConsumerState<MainShell>
     ref.listen(
       apiServiceProvider.select((api) => (api.userId, api.screenLocked)),
       (previous, next) {
-        if (previous?.$1 != next.$1) _autoPromptHandled = false;
+        if (previous?.$1 != next.$1) {
+          _autoPromptHandled = false;
+          _adapterPromptHandled = false;
+        }
+        if (next.$2) _adapterPromptHandled = false;
         if (!next.$2) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _showAutoArmingPrompt();
+            if (mounted) _showTodayPrompts();
           });
         }
       },

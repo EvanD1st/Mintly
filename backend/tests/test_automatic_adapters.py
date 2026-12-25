@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from datetime import datetime, timedelta, timezone
+import json
 
 from eth_abi import encode
 from eth_utils import keccak
@@ -11,6 +13,7 @@ from app.services import automatic
 from app.services.custody_accounts import inspect_account, verify_account
 from app.services.automatic_fees import quote_gas
 from app.services.automatic_signer import final_receipt
+from app.services import automatic_signer
 
 ADDRESS = '0x' + '11' * 20
 CODE = bytes.fromhex('ef0100' + '22' * 20)
@@ -70,3 +73,68 @@ def test_mainnet_needs_explicit_opt_in_and_https(monkeypatch):
     automatic.enabled()
     monkeypatch.setattr(settings,'AUTOMATIC_RPC','http://example.com')
     with pytest.raises(HTTPException): automatic.enabled()
+
+
+@pytest.mark.parametrize('chain_id', [1, 8453, 4663, 999, 33139, 57073])
+async def test_adapter_update_detection_covers_enabled_evm_networks(monkeypatch, chain_id):
+    grant = SimpleNamespace(id='grant', chain_id=chain_id, status='enabled',
+        expires_at=datetime.now(timezone.utc) + timedelta(days=10), account=ADDRESS)
+    policy = {'account': ADDRESS, 'account_adapter': {'mode': 'eoa'}}
+    class Vault:
+        def policy(self, _grant): return policy
+        def account(self, _policy): return object()
+    db = SimpleNamespace(get=AsyncMock(return_value=grant))
+    web3 = SimpleNamespace(
+        eth=SimpleNamespace(get_code=AsyncMock(side_effect=[CODE, CODE, b'\x60\x00'])),
+        provider=SimpleNamespace(disconnect=AsyncMock()),
+    )
+    checked_chains = []
+    monkeypatch.setattr(automatic, 'enabled', lambda chain: checked_chains.append(chain))
+    monkeypatch.setattr(automatic, 'provider_for', AsyncMock(return_value=web3))
+    monkeypatch.setattr(automatic_signer, 'CustodyVault', Vault)
+
+    result = await automatic_signer.policy_adapter_status('grant', db)
+
+    assert result == {'status': 'update_available', 'policy_id': 'grant', 'chain_id': chain_id}
+    assert checked_chains == [chain_id]
+    web3.provider.disconnect.assert_awaited_once()
+
+
+async def test_generic_adapter_renewal_preserves_robinhood_policy_scope(monkeypatch, tmp_path):
+    grant = SimpleNamespace(id='grant', user_id='user', wallet_id='wallet', chain_id=4663,
+        account=ADDRESS, status='enabled', expires_at=datetime.now(timezone.utc) + timedelta(days=10),
+        context_hash='old')
+    old_policy = {'grant_id': 'grant', 'user_id': 'user', 'wallet_id': 'wallet',
+        'account': ADDRESS, 'chain_id': 4663, 'account_adapter': {'mode': 'eoa'},
+        'contracts': [ADDRESS], 'mint_kinds': ['public'], 'budget_wei': 200,
+        'max_task_wei': 100}
+    policy_path = tmp_path / 'grant.policy.json'
+    policy_path.write_text(json.dumps(old_policy))
+    class Vault:
+        root = tmp_path
+        def policy(self, _grant): return json.loads(policy_path.read_text())
+        def account(self, _policy): return object()
+    db = SimpleNamespace(get=AsyncMock(return_value=grant), commit=AsyncMock(), rollback=AsyncMock())
+    adapter = {'mode': 'eip7702-direct', 'delegation': '0x' + CODE.hex(),
+        'delegate_code_hash': '0x' + ('ab' * 32)}
+    web3 = SimpleNamespace(provider=SimpleNamespace(disconnect=AsyncMock()))
+    monkeypatch.setattr(automatic, 'enabled', lambda chain: None)
+    monkeypatch.setattr(automatic, 'provider_for', AsyncMock(return_value=web3))
+    monkeypatch.setattr(automatic_signer, 'CustodyVault', Vault)
+    monkeypatch.setattr(automatic_signer, 'adapter_change_guard', AsyncMock())
+    monkeypatch.setattr(automatic_signer, 'inspect_account', AsyncMock(return_value=adapter))
+    monkeypatch.setattr(automatic_signer, 'verify_account', AsyncMock())
+    monkeypatch.setattr(automatic_signer, 'private_write', lambda path, value: path.write_text(value))
+    monkeypatch.setattr(automatic_signer, 'atomic_policy_replace',
+        lambda path, value: path.write_text(json.dumps(value, sort_keys=True)))
+
+    result = await automatic_signer._renew_policy_adapter('grant', db)
+
+    saved = json.loads(policy_path.read_text())
+    assert result == {'status': 'ready', 'policy_id': 'grant', 'chain_id': 4663, 'changed': True}
+    assert saved['account_adapter'] == adapter
+    assert {key: saved[key] for key in ('contracts', 'mint_kinds', 'budget_wei', 'max_task_wei')} == {
+        key: old_policy[key] for key in ('contracts', 'mint_kinds', 'budget_wei', 'max_task_wei')}
+    assert json.loads((tmp_path / 'grant.policy.json.previous').read_text()) == old_policy
+    assert grant.context_hash == automatic.digest(saved)
+    db.commit.assert_awaited_once()

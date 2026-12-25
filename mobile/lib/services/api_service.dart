@@ -1023,6 +1023,29 @@ class ApiService extends ChangeNotifier {
       ((await _get('/automatic/policies?native_currencies=true')) as List)
           .cast<Map<String, dynamic>>();
 
+  Future<Map<String, dynamic>> fetchSignerAdapterUpdates() async =>
+      Map<String, dynamic>.from(
+        await _get('/automatic/policies/adapter-updates'),
+      );
+
+  Future<Map<String, dynamic>> renewSignerAdapterPolicy(String grantId) async =>
+      Map<String, dynamic>.from(
+        await _post(
+          '/automatic/policies/${Uri.encodeComponent(grantId)}/renew-adapter',
+          {'consent': true},
+          timeout: const Duration(seconds: 40),
+        ),
+      );
+
+  Future<Map<String, dynamic>> rollbackSignerAdapterPolicy(String grantId) async =>
+      Map<String, dynamic>.from(
+        await _post(
+          '/automatic/policies/${Uri.encodeComponent(grantId)}/rollback-adapter',
+          {'consent': true},
+          timeout: const Duration(seconds: 40),
+        ),
+      );
+
   Future<Map<String, dynamic>> renewInkEip7702Policy(String grantId) async =>
       Map<String, dynamic>.from(await _post(
         '/automatic/policies/${Uri.encodeComponent(grantId)}/renew-eip7702',

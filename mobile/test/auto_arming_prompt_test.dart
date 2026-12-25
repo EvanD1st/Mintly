@@ -15,6 +15,8 @@ class PromptApi extends FreeDropApi {
   bool enabledOnce = false, failStatus = false;
   String account = 'member';
   bool copyNotice = false;
+  List<Map<String, dynamic>> adapterUpdates = [];
+  final renewedAdapters = <String>[];
   int copyChecks = 0;
   Completer<Map<String, dynamic>>? pending;
   @override
@@ -46,6 +48,18 @@ class PromptApi extends FreeDropApi {
     if (failStatus) throw Exception('Offline');
     if (pending != null) return pending!.future;
     return {'approvals': approvals, 'enabled_once': enabledOnce};
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchSignerAdapterUpdates() async => {
+    'updates': adapterUpdates,
+    'complete': true,
+  };
+
+  @override
+  Future<Map<String, dynamic>> renewSignerAdapterPolicy(String grantId) async {
+    renewedAdapters.add(grantId);
+    return {'status': 'ready', 'changed': true};
   }
 
   @override
@@ -150,6 +164,45 @@ void main() {
     expect(find.text('Free drops automation'), findsNothing);
     expect(find.text('Auto-Arming is on.'), findsOneWidget);
     await close(tester);
+  });
+  testWidgets('Robinhood approval popup appears before the other startup prompts', (
+    tester,
+  ) async {
+    final api = PromptApi()
+      ..adapterUpdates = [
+        {
+          'grant_id': 'robinhood-grant',
+          'network': 'Robinhood',
+          'wallet_label': 'Jenny wallet',
+        },
+      ];
+    await open(tester, api);
+    expect(find.text('Update Robinhood signing approval?'), findsOneWidget);
+    expect(find.text('Turn on Auto-Arming'), findsNothing);
+    expect(api.renewedAdapters, isEmpty);
+
+    await tester.tap(find.text('Confirm Robinhood update'));
+    await tester.pumpAndSettle();
+    expect(api.renewedAdapters, ['robinhood-grant']);
+    expect(find.text('Robinhood signing approval updated. Review the mint again before arming.'), findsOneWidget);
+  });
+  testWidgets('same first-open flow identifies another enabled network', (
+    tester,
+  ) async {
+    final api = PromptApi()
+      ..adapterUpdates = [
+        {
+          'grant_id': 'ape-grant',
+          'network': 'ApeChain',
+          'wallet_label': 'Jenny wallet',
+        },
+      ];
+    await open(tester, api);
+    expect(find.text('Update ApeChain signing approval?'), findsOneWidget);
+    await tester.tap(find.text('Later'));
+    await tester.pumpAndSettle();
+    expect(find.text('Turn on Auto-Arming'), findsOneWidget);
+    expect(api.renewedAdapters, isEmpty);
   });
   testWidgets('failed enable stays in popup and retries the same request', (
     tester,

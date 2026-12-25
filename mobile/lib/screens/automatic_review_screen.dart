@@ -37,7 +37,8 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
   final _expiry = TextEditingController();
   late DateTime _mintAt;
   bool _consent = false, _busy = false, _advanced = false;
-  bool _inkPolicyRenewed = false;
+  bool _policyAdapterRenewed = false;
+  bool _adapterUpdateAvailable = false;
   bool _customTime = false;
   Map<String, dynamic>? _review, _request;
   String? _error;
@@ -291,7 +292,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
 
   Future<void> _arm() async {
     if (_busy || !_consent || _request == null) return;
-    var offerInkUpdate = false;
+    var offerAdapterUpdate = false;
     setState(() {
       _busy = true;
       _error = null;
@@ -317,33 +318,44 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
     } catch (error) {
       if (mounted) {
         setState(() => _error = '$error');
-        offerInkUpdate = widget.drop.chainId == 57073 &&
+        offerAdapterUpdate = _policy != null &&
             '$error'.toLowerCase().contains('isolated signer');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-    if (offerInkUpdate && mounted) await _renewInkPolicy();
+    if (offerAdapterUpdate && mounted && _policy != null) {
+      try {
+        final result = await ref
+            .read(apiServiceProvider)
+            .fetchSignerAdapterUpdates();
+        final rows = result['updates'];
+        final hasCurrentPolicy = rows is List &&
+            rows.whereType<Map>().any((row) => row['grant_id'] == _policy?['id']);
+        if (mounted) setState(() => _adapterUpdateAvailable = hasCurrentPolicy);
+        if (hasCurrentPolicy && mounted) await _renewPolicyAdapter();
+      } catch (_) {
+        // Keep the original signer error visible if status cannot be verified.
+      }
+    }
   }
 
-  bool get _canRenewInkPolicy =>
-      widget.drop.chainId == 57073 &&
+  bool get _canRenewPolicyAdapter =>
       _policy != null &&
+      _adapterUpdateAvailable &&
       (_error?.toLowerCase().contains('isolated signer') ?? false);
 
-  bool get _canRollbackInkPolicy =>
-      widget.drop.chainId == 57073 &&
-      _policy != null &&
-      _inkPolicyRenewed;
+  bool get _canRollbackPolicyAdapter => _policy != null && _policyAdapterRenewed;
 
-  Future<void> _renewInkPolicy() async {
+  Future<void> _renewPolicyAdapter() async {
     if (_busy || _policy == null) return;
+    final network = widget.drop.chain;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Update Ink signing approval?'),
-        content: const Text(
-          'Mintly will update this wallet’s Ink approval to match its current EIP-7702 setup. The saved signing key, collection scope, spending limits and expiry stay the same. This does not arm or send a mint.',
+        title: Text('Update $network signing approval?'),
+        content: Text(
+          'Mintly will update this wallet’s $network approval to match its current EIP-7702 setup. The saved signing key, collection scope, spending limits and expiry stay the same. This does not arm or send a mint.',
         ),
         actions: [
           TextButton(
@@ -352,7 +364,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Confirm Ink update'),
+            child: Text('Confirm $network update'),
           ),
         ],
       ),
@@ -366,16 +378,17 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
     try {
       final result = await ref
           .read(apiServiceProvider)
-          .renewInkEip7702Policy(grantId);
+          .renewSignerAdapterPolicy(grantId);
       if (!mounted) return;
       setState(() {
-        _inkPolicyRenewed = result['changed'] != false;
+        _policyAdapterRenewed = result['changed'] != false;
+        _adapterUpdateAvailable = false;
         _review = null;
         _request = null;
         _consent = false;
         _error = result['status'] == 'ready'
-            ? 'Ink approval is ready. Review the mint again before arming.'
-            : 'Mintly could not confirm the Ink approval update.';
+            ? '$network approval is ready. Review the mint again before arming.'
+            : 'Mintly could not confirm the $network approval update.';
       });
       _policies = _loadPolicies();
     } catch (error) {
@@ -385,14 +398,15 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
     }
   }
 
-  Future<void> _rollbackInkPolicy() async {
+  Future<void> _rollbackPolicyAdapter() async {
     if (_busy || _policy == null) return;
+    final network = widget.drop.chain;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Revert Ink signing update?'),
-        content: const Text(
-          'This restores the previous Ink policy. Because the wallet still has EIP-7702 delegation, automatic signing may be blocked again until the policy is updated.',
+        title: Text('Revert $network signing update?'),
+        content: Text(
+          'This restores the previous $network policy. Because the wallet still has EIP-7702 delegation, automatic signing may be blocked again until the policy is updated.',
         ),
         actions: [
           TextButton(
@@ -401,7 +415,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Revert Ink update'),
+            child: Text('Revert $network update'),
           ),
         ],
       ),
@@ -414,14 +428,14 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
     try {
       await ref
           .read(apiServiceProvider)
-          .rollbackInkEip7702Policy('${_policy!['id']}');
+          .rollbackSignerAdapterPolicy('${_policy!['id']}');
       if (!mounted) return;
       setState(() {
-        _inkPolicyRenewed = false;
+        _policyAdapterRenewed = false;
         _review = null;
         _request = null;
         _consent = false;
-        _error = 'Previous Ink policy restored. Signing may be blocked again.';
+        _error = 'Previous $network policy restored. Signing may be blocked again.';
       });
       _policies = _loadPolicies();
     } catch (error) {
@@ -731,15 +745,15 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
           ],
           if (_error != null) ...[
             Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
-            if (_canRenewInkPolicy)
+            if (_canRenewPolicyAdapter)
               OutlinedButton(
-                onPressed: _busy ? null : _renewInkPolicy,
-                child: const Text('Review Ink signing update'),
+                onPressed: _busy ? null : _renewPolicyAdapter,
+                child: Text('Review ${widget.drop.chain} signing update'),
               ),
-            if (_canRollbackInkPolicy)
+            if (_canRollbackPolicyAdapter)
               TextButton(
-                onPressed: _busy ? null : _rollbackInkPolicy,
-                child: const Text('Revert Ink signing update'),
+                onPressed: _busy ? null : _rollbackPolicyAdapter,
+                child: Text('Revert ${widget.drop.chain} signing update'),
               ),
           ],
         ],

@@ -1,4 +1,6 @@
 """Public metadata for explicitly provisioned custody. No key import over HTTP."""
+import asyncio
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from pydantic import BaseModel
@@ -10,7 +12,7 @@ from app.api.deps import get_current_user, get_db
 from app.models import AutomaticGrant, MintTask, MintAuthorization, CopyRule, Wallet, User, ActivityEvent, MintPermission, DailyDebit
 from app.services import automatic
 from typing import Literal
-from app.services.networks import symbol, advertised
+from app.services.networks import symbol, advertised, name as network_name
 
 router = APIRouter(prefix='/automatic', tags=['automatic'])
 
@@ -19,8 +21,11 @@ class PauseRequest(BaseModel):
     paused: bool
 
 
-class Eip7702RenewalRequest(BaseModel):
+class AdapterRenewalRequest(BaseModel):
     consent: bool
+
+
+Eip7702RenewalRequest = AdapterRenewalRequest
 
 
 class DailyLimitRequest(BaseModel):
@@ -140,60 +145,108 @@ async def policies(user=Depends(get_current_user), db=Depends(get_db), native_cu
     return [automatic.public_grant(g) for g in grants if native_currencies or symbol(g.chain_id)=='ETH']
 
 
+@router.get('/policies/adapter-updates')
+async def signer_adapter_updates(user=Depends(get_current_user), db=Depends(get_db)):
+    grants = (await db.execute(select(AutomaticGrant).where(
+        AutomaticGrant.user_id == user.id, AutomaticGrant.status == 'enabled'))).scalars().all()
+    grants = [grant for grant in grants
+              if automatic.aware(grant.expires_at) > datetime.now(timezone.utc)]
+    wallets = (await db.execute(select(Wallet).where(
+        Wallet.user_id == user.id, Wallet.id.in_({grant.wallet_id for grant in grants})))).scalars().all() if grants else []
+    wallet_labels = {wallet.id: wallet.label for wallet in wallets}
+
+    async def check(grant):
+        return grant, await signer_policy_adapter_status(grant.id)
+
+    outcomes = await asyncio.gather(*(check(grant) for grant in grants), return_exceptions=True)
+    updates, complete = [], True
+    for outcome in outcomes:
+        if isinstance(outcome, asyncio.CancelledError):
+            raise outcome
+        if isinstance(outcome, BaseException):
+            complete = False
+            continue
+        grant, result = outcome
+        status = result.get('status') if isinstance(result, dict) else None
+        if status == 'update_available':
+            updates.append({'grant_id': grant.id, 'wallet_id': grant.wallet_id,
+                            'wallet_label': wallet_labels.get(grant.wallet_id, 'Wallet'),
+                            'chain_id': grant.chain_id, 'network': network_name(grant.chain_id),
+                            'expires_at': grant.expires_at.isoformat()})
+        elif status not in ('ready',):
+            complete = False
+    return {'updates': updates, 'complete': complete}
+
+
+@router.post('/policies/{grant_id}/renew-adapter')
+async def renew_policy_adapter(grant_id: str, req: AdapterRenewalRequest,
+                               user=Depends(get_current_user), db=Depends(get_db)):
+    return await owner_policy_adapter_action(grant_id, req, user, db, 'renew-adapter')
+
+
+@router.post('/policies/{grant_id}/rollback-adapter')
+async def rollback_policy_adapter(grant_id: str, req: AdapterRenewalRequest,
+                                  user=Depends(get_current_user), db=Depends(get_db)):
+    return await owner_policy_adapter_action(grant_id, req, user, db, 'rollback-adapter')
+
+
 @router.post('/policies/{grant_id}/renew-eip7702')
 async def renew_eip7702(grant_id: str, req: Eip7702RenewalRequest,
                         user=Depends(get_current_user), db=Depends(get_db)):
-    if not req.consent:
-        raise HTTPException(422, 'Confirm the Ink EIP-7702 signing policy change.')
-    grant = (await db.execute(select(AutomaticGrant).where(
-        AutomaticGrant.id == grant_id, AutomaticGrant.user_id == user.id,
-        AutomaticGrant.chain_id == 57073))).scalar_one_or_none()
-    if not grant:
-        raise HTTPException(404, 'Ink signing policy not found.')
-    event = ActivityEvent(user_id=user.id, event_type='signing_policy_adapter_renewed',
-        label='Ink signing update confirmed',
-        detail='Owner confirmed pinning the current EIP-7702 wallet adapter for Ink. Signer update is pending; no transaction was sent.',
-        is_demo=False, icon_name='security')
-    db.add(event)
-    await db.commit()
-    try:
-        result = await signer_policy_adapter_action(grant.id, 'renew-eip7702')
-    except HTTPException as error:
-        event.detail = f'Owner confirmed the Ink EIP-7702 adapter update, but the signer rejected it with HTTP {error.status_code}. No transaction was sent.'
-        await db.commit()
-        raise
-    event.label = 'Ink signing approval updated'
-    event.detail = 'Owner confirmed pinning the current EIP-7702 wallet adapter for Ink. Existing policy limits, contract scope, key and expiry were retained. No transaction was sent.'
-    await db.commit()
-    return result
+    return await owner_policy_adapter_action(grant_id, req, user, db, 'renew-adapter', legacy_chain=57073)
 
 
 @router.post('/policies/{grant_id}/rollback-eip7702')
 async def rollback_eip7702(grant_id: str, req: Eip7702RenewalRequest,
                            user=Depends(get_current_user), db=Depends(get_db)):
+    return await owner_policy_adapter_action(grant_id, req, user, db, 'rollback-adapter', legacy_chain=57073)
+
+
+async def owner_policy_adapter_action(grant_id, req, user, db, action, legacy_chain=None):
     if not req.consent:
-        raise HTTPException(422, 'Confirm the Ink policy rollback.')
+        raise HTTPException(422, 'Confirm the signing policy change.')
     grant = (await db.execute(select(AutomaticGrant).where(
         AutomaticGrant.id == grant_id, AutomaticGrant.user_id == user.id,
-        AutomaticGrant.chain_id == 57073))).scalar_one_or_none()
+        *([AutomaticGrant.chain_id == legacy_chain] if legacy_chain is not None else [])))).scalar_one_or_none()
     if not grant:
-        raise HTTPException(404, 'Ink signing policy not found.')
-    event = ActivityEvent(user_id=user.id, event_type='signing_policy_adapter_rolled_back',
-        label='Ink signing rollback confirmed',
-        detail='Owner confirmed restoring the previous Ink account adapter. Rollback is pending; no transaction was sent.',
+        raise HTTPException(404, 'Signing policy not found.')
+    network = network_name(grant.chain_id)
+    rollback = action == 'rollback-adapter'
+    event = ActivityEvent(user_id=user.id,
+        event_type='signing_policy_adapter_rolled_back' if rollback else 'signing_policy_adapter_renewed',
+        label=f'{network} signing rollback confirmed' if rollback else f'{network} signing update confirmed',
+        detail=f'Owner confirmed the {network} EIP-7702 adapter rollback; no transaction was sent.' if rollback else
+            f'Owner confirmed updating the {network} EIP-7702 adapter. Signer update is pending; no transaction was sent.',
         is_demo=False, icon_name='security')
     db.add(event)
     await db.commit()
     try:
-        result = await signer_policy_adapter_action(grant.id, 'rollback-eip7702')
+        result = await signer_policy_adapter_action(grant.id, action)
     except HTTPException as error:
-        event.detail = f'Owner confirmed the Ink policy rollback, but the signer rejected it with HTTP {error.status_code}. No transaction was sent.'
+        event.detail = f'Owner confirmed the {network} signing policy change, but the signer rejected it with HTTP {error.status_code}. No transaction was sent.'
         await db.commit()
         raise
-    event.label = 'Ink signing approval rolled back'
-    event.detail = 'Owner confirmed restoring the previous Ink account adapter. Existing policy limits, contract scope, key and expiry were retained. No transaction was sent.'
+    event.label = f'{network} signing approval rolled back' if rollback else f'{network} signing approval updated'
+    event.detail = (f'Owner confirmed restoring the previous {network} account adapter. Existing policy limits, contract scope, key and expiry were retained. No transaction was sent.'
+                    if rollback else f'Owner confirmed pinning the current EIP-7702 wallet adapter for {network}. Existing policy limits, contract scope, key and expiry were retained. No transaction was sent.')
     await db.commit()
     return result
+
+
+async def signer_policy_adapter_status(grant_id: str):
+    token = Path(settings.AUTOMATIC_SIGNER_TOKEN_FILE).read_text().strip()
+    if len(token) < 32:
+        raise HTTPException(503, 'Signer control authentication unavailable.')
+    try:
+        async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
+            response = await client.get(
+                settings.AUTOMATIC_SIGNER_URL + f'/policies/{grant_id}/adapter-status',
+                headers={'Authorization': 'Bearer ' + token},
+            )
+            response.raise_for_status()
+            return response.json()
+    except Exception:
+        raise HTTPException(503, 'Signer adapter status could not be confirmed.') from None
 
 
 async def signer_policy_adapter_action(grant_id: str, action: str):
