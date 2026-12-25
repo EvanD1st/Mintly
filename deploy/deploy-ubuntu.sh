@@ -15,7 +15,7 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
     sudo -n systemctl enable --now docker
 fi
 DOCKER=(docker)
-if ! docker info >/dev/null 2>&1; then DOCKER=(sudo -n --preserve-env=MINTLY_ENV_FILE,MINTLY_RELEASE,MINTLY_FIREBASE_FILE,MINTLY_X_COOKIES_FILE,MINTLY_X_ACCOUNTS_DIR,MINTLY_SOURCE_ARCHIVE_DIR,MINTLY_OPENSEA_DIR,MINTLY_OPENSEA_AUTO_RENEW docker); fi
+if ! docker info >/dev/null 2>&1; then DOCKER=(sudo -n --preserve-env=MINTLY_ENV_FILE,MINTLY_RELEASE,MINTLY_FIREBASE_FILE,MINTLY_X_COOKIES_FILE,MINTLY_X_ACCOUNTS_DIR,MINTLY_SOURCE_ARCHIVE_DIR,MINTLY_OPENSEA_DIR,MINTLY_OPENSEA_AUTO_RENEW,CUSTODY_POLICY_UPDATES_HOST_DIR docker); fi
 
 export MINTLY_ENV_FILE="$APP_DIR/shared/.env"
 export MINTLY_RELEASE="${MINTLY_RELEASE:-local}"
