@@ -1,6 +1,6 @@
 # Mintly on Ubuntu and DuckDNS
 
-The backend is hosted at **https://mintly.duckdns.org** on Ubuntu `18.175.211.11`.
+The backend is hosted at **https://mintly.duckdns.org** on Ubuntu `18.132.206.248`.
 The Flutter app is a native client; this address serves the API, not a Flutter website.
 
 ## Runtime
@@ -42,7 +42,7 @@ with `--dart-define=MINTLY_API_URL=https://host/api`. See the
 
 ## DNS and HTTPS
 
-The owner manually set the DuckDNS IPv4 record to `18.175.211.11`. No DuckDNS
+The owner manually set the DuckDNS IPv4 record to `18.132.206.248`. No DuckDNS
 account token was supplied or installed, so automatic DNS updates are not enabled.
 If the EC2 public IP changes, update DuckDNS and the `UBUNTU_HOST` secret, and verify
 SSH host keys again. Caddy handles certificate renewal while DNS and ports 80/443

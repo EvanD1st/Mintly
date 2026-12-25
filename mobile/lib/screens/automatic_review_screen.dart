@@ -732,10 +732,9 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
           if (_error != null) ...[
             Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
             if (_canRenewInkPolicy)
-              OutlinedButton.icon(
+              OutlinedButton(
                 onPressed: _busy ? null : _renewInkPolicy,
-                icon: const Icon(Icons.security),
-                label: const Text('Review Ink signing update'),
+                child: const Text('Review Ink signing update'),
               ),
             if (_canRollbackInkPolicy)
               TextButton(
