@@ -290,6 +290,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
 
   Future<void> _arm() async {
     if (_busy || !_consent || _request == null) return;
+    var offerInkUpdate = false;
     setState(() {
       _busy = true;
       _error = null;
@@ -312,6 +313,114 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
         ),
       );
       Navigator.pop(context, task.status);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = '$error');
+        offerInkUpdate = widget.drop.chainId == 57073 &&
+            '$error'.toLowerCase().contains('isolated signer');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (offerInkUpdate && mounted) await _renewInkPolicy();
+  }
+
+  bool get _canRenewInkPolicy =>
+      widget.drop.chainId == 57073 &&
+      _policy != null &&
+      (_error?.toLowerCase().contains('isolated signer') ?? false);
+
+  bool get _canRollbackInkPolicy =>
+      widget.drop.chainId == 57073 &&
+      _policy != null &&
+      (_error?.startsWith('Ink approval is ready.') ?? false);
+
+  Future<void> _renewInkPolicy() async {
+    if (_busy || _policy == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Update Ink signing approval?'),
+        content: const Text(
+          'Mintly will update this wallet’s Ink approval to match its current EIP-7702 setup. The saved signing key, collection scope, spending limits and expiry stay the same. This does not arm or send a mint.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirm Ink update'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final grantId = '${_policy!['id']}';
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await ref
+          .read(apiServiceProvider)
+          .renewInkEip7702Policy(grantId);
+      if (!mounted) return;
+      setState(() {
+        _review = null;
+        _request = null;
+        _consent = false;
+        _error = result['status'] == 'ready'
+            ? 'Ink approval is ready. Review the mint again before arming.'
+            : 'Mintly could not confirm the Ink approval update.';
+      });
+      _policies = _loadPolicies();
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _rollbackInkPolicy() async {
+    if (_busy || _policy == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Revert Ink signing update?'),
+        content: const Text(
+          'This restores the previous Ink policy. Because the wallet still has EIP-7702 delegation, automatic signing may be blocked again until the policy is updated.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep current setup'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Revert Ink update'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(apiServiceProvider)
+          .rollbackInkEip7702Policy('${_policy!['id']}');
+      if (!mounted) return;
+      setState(() {
+        _review = null;
+        _request = null;
+        _consent = false;
+        _error = 'Previous Ink policy restored. Signing may be blocked again.';
+      });
+      _policies = _loadPolicies();
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
@@ -617,8 +726,20 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
               child: const Text('Change limits'),
             ),
           ],
-          if (_error != null)
+          if (_error != null) ...[
             Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
+            if (_canRenewInkPolicy)
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _renewInkPolicy,
+                icon: const Icon(Icons.security),
+                label: const Text('Review Ink signing update'),
+              ),
+            if (_canRollbackInkPolicy)
+              TextButton(
+                onPressed: _busy ? null : _rollbackInkPolicy,
+                child: const Text('Revert Ink signing update'),
+              ),
+          ],
         ],
       ),
     );

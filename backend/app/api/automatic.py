@@ -19,6 +19,10 @@ class PauseRequest(BaseModel):
     paused: bool
 
 
+class Eip7702RenewalRequest(BaseModel):
+    consent: bool
+
+
 class DailyLimitRequest(BaseModel):
     limit_eth: str | None = Field(default=None, pattern=r'^[0-9]+(\.[0-9]+)?$',max_length=40)
     consent: bool
@@ -134,6 +138,85 @@ async def pause(req: PauseRequest, user=Depends(get_current_user), db=Depends(ge
 async def policies(user=Depends(get_current_user), db=Depends(get_db), native_currencies: bool=False):
     grants = (await db.execute(select(AutomaticGrant).where(AutomaticGrant.user_id == user.id))).scalars().all()
     return [automatic.public_grant(g) for g in grants if native_currencies or symbol(g.chain_id)=='ETH']
+
+
+@router.post('/policies/{grant_id}/renew-eip7702')
+async def renew_eip7702(grant_id: str, req: Eip7702RenewalRequest,
+                        user=Depends(get_current_user), db=Depends(get_db)):
+    if not req.consent:
+        raise HTTPException(422, 'Confirm the Ink EIP-7702 signing policy change.')
+    grant = (await db.execute(select(AutomaticGrant).where(
+        AutomaticGrant.id == grant_id, AutomaticGrant.user_id == user.id,
+        AutomaticGrant.chain_id == 57073))).scalar_one_or_none()
+    if not grant:
+        raise HTTPException(404, 'Ink signing policy not found.')
+    event = ActivityEvent(user_id=user.id, event_type='signing_policy_adapter_renewed',
+        label='Ink signing update confirmed',
+        detail='Owner confirmed pinning the current EIP-7702 wallet adapter for Ink. Signer update is pending; no transaction was sent.',
+        is_demo=False, icon_name='security')
+    db.add(event)
+    await db.commit()
+    try:
+        result = await signer_policy_adapter_action(grant.id, 'renew-eip7702')
+    except HTTPException as error:
+        event.detail = f'Owner confirmed the Ink EIP-7702 adapter update, but the signer rejected it with HTTP {error.status_code}. No transaction was sent.'
+        await db.commit()
+        raise
+    event.label = 'Ink signing approval updated'
+    event.detail = 'Owner confirmed pinning the current EIP-7702 wallet adapter for Ink. Existing policy limits, contract scope, key and expiry were retained. No transaction was sent.'
+    await db.commit()
+    return result
+
+
+@router.post('/policies/{grant_id}/rollback-eip7702')
+async def rollback_eip7702(grant_id: str, req: Eip7702RenewalRequest,
+                           user=Depends(get_current_user), db=Depends(get_db)):
+    if not req.consent:
+        raise HTTPException(422, 'Confirm the Ink policy rollback.')
+    grant = (await db.execute(select(AutomaticGrant).where(
+        AutomaticGrant.id == grant_id, AutomaticGrant.user_id == user.id,
+        AutomaticGrant.chain_id == 57073))).scalar_one_or_none()
+    if not grant:
+        raise HTTPException(404, 'Ink signing policy not found.')
+    event = ActivityEvent(user_id=user.id, event_type='signing_policy_adapter_rolled_back',
+        label='Ink signing rollback confirmed',
+        detail='Owner confirmed restoring the previous Ink account adapter. Rollback is pending; no transaction was sent.',
+        is_demo=False, icon_name='security')
+    db.add(event)
+    await db.commit()
+    try:
+        result = await signer_policy_adapter_action(grant.id, 'rollback-eip7702')
+    except HTTPException as error:
+        event.detail = f'Owner confirmed the Ink policy rollback, but the signer rejected it with HTTP {error.status_code}. No transaction was sent.'
+        await db.commit()
+        raise
+    event.label = 'Ink signing approval rolled back'
+    event.detail = 'Owner confirmed restoring the previous Ink account adapter. Existing policy limits, contract scope, key and expiry were retained. No transaction was sent.'
+    await db.commit()
+    return result
+
+
+async def signer_policy_adapter_action(grant_id: str, action: str):
+    token = Path(settings.AUTOMATIC_SIGNER_TOKEN_FILE).read_text().strip()
+    if len(token) < 32:
+        raise HTTPException(503, 'Signer control authentication unavailable.')
+    try:
+        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+            response = await client.post(
+                settings.AUTOMATIC_SIGNER_URL + f'/policies/{grant_id}/{action}',
+                headers={'Authorization': 'Bearer ' + token},
+            )
+            response.raise_for_status()
+            return response.json()
+    except httpx.HTTPStatusError as error:
+        try:
+            body = error.response.json() if error.response.content else {}
+        except Exception:
+            body = {}
+        detail = body.get('detail')
+        raise HTTPException(error.response.status_code, detail or 'Signer policy update was rejected.') from None
+    except Exception:
+        raise HTTPException(503, 'Signer policy update could not be confirmed.') from None
 
 
 @router.post('/policies/{grant_id}/disable')

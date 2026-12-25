@@ -4,7 +4,9 @@ Run as a separate user/container with vault mounts unavailable to API/worker.
 """
 import hmac
 import copy
+import os
 import time
+import uuid
 from datetime import datetime, timezone
 import json
 
@@ -18,7 +20,7 @@ from app.services.networks import symbol
 from app.models import MintTask, MintAuthorization, AutomaticGrant, AutomaticNonce, Wallet, User, CopyRule, CopyWatch, CopyCheck
 from app.services import automatic, mint_instruction_cache
 from app.services.custody import CustodyVault, private_read
-from app.services.custody_accounts import verify_account, WalletApprovalChanged
+from app.services.custody_accounts import verify_account, inspect_account, WalletApprovalChanged
 from app.services.pending_copy import after_approval, PendingSourceChanged
 from app.services.automatic_fees import quote_gas, maximum_fee, receipt_cost
 from app.services.mint_plans import aware
@@ -789,6 +791,118 @@ async def policy_ready(grant_id: str, db=Depends(get_db)):
         return {'status': 'ready', 'policy_id': grant.id, 'account': grant.account}
     except Exception:
         raise HTTPException(409, 'Custodial policy or encrypted keystore is unavailable.') from None
+
+
+async def adapter_change_guard(db, grant):
+    await automatic.lock_execution(db)
+    await db.refresh(grant)
+    if grant.status != 'enabled' or aware(grant.expires_at) <= datetime.now(timezone.utc):
+        raise HTTPException(409, 'Ink signing policy is disabled or expired.')
+    unsettled = await db.scalar(select(MintTask.id).join(
+        MintAuthorization, MintAuthorization.id == MintTask.authorization_id).where(
+        MintAuthorization.grant_id == grant.id,
+        MintTask.status.not_in(('confirmed', 'reverted', 'failed', 'expired', 'disarmed', 'already_minted'))).limit(1))
+    active_copy = await db.scalar(select(CopyRule.id).where(CopyRule.grant_id == grant.id,
+        CopyRule.status.in_(('active', 'registering'))).limit(1))
+    if unsettled or active_copy or int(grant.reserved_wei or 0) != 0:
+        raise HTTPException(409, 'Resolve pending mints and pause Copy before changing this signing policy.')
+
+
+def atomic_policy_replace(path, policy):
+    temp = path.with_name(path.name + '.tmp-' + uuid.uuid4().hex)
+    private_write(temp, json.dumps(policy, sort_keys=True))
+    try:
+        os.replace(temp, path)
+        directory = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if temp.exists():
+            temp.unlink()
+
+
+@app.post('/policies/{grant_id}/renew-eip7702', dependencies=[Depends(authenticate)])
+async def renew_eip7702_policy(grant_id: str, db=Depends(get_db)):
+    automatic.enabled(57073)
+    grant = await db.get(AutomaticGrant, grant_id)
+    if not grant or grant.chain_id != 57073:
+        raise HTTPException(404, 'Ink signing policy not found.')
+    try:
+        await adapter_change_guard(db, grant)
+        vault = CustodyVault()
+        old_policy = vault.policy(grant)
+        policy_path = vault.root / f'{grant.id}.policy.json'
+        backup_path = vault.root / f'{grant.id}.policy.json.previous'
+        if old_policy.get('account_adapter', {'mode': 'eoa'}).get('mode') == 'eip7702-direct':
+            return {'status': 'ready', 'policy_id': grant.id, 'changed': False}
+        if backup_path.exists():
+            raise HTTPException(409, 'A prior Ink policy backup exists. Operator review is required before another renewal.')
+        web3 = await automatic.provider_for(grant.chain_id)
+        try:
+            adapter = await inspect_account(web3, grant.account, 'eip7702-direct')
+            new_policy = {**old_policy, 'account_adapter': adapter}
+            await verify_account(web3, new_policy)
+        finally:
+            await web3.provider.disconnect()
+        account = vault.account(old_policy)
+        del account
+        new_hash = automatic.digest(new_policy)
+        private_write(backup_path, json.dumps(old_policy, sort_keys=True))
+        try:
+            atomic_policy_replace(policy_path, new_policy)
+        except Exception:
+            backup_path.unlink(missing_ok=True)
+            raise
+        grant.context_hash = new_hash
+        try:
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            atomic_policy_replace(policy_path, old_policy)
+            backup_path.unlink(missing_ok=True)
+            raise
+        return {'status': 'ready', 'policy_id': grant.id, 'changed': True}
+    except HTTPException:
+        raise
+    except Exception:
+        await db.rollback()
+        raise HTTPException(409, 'Ink policy renewal failed; no mint was sent. Review signer policy state.') from None
+
+
+@app.post('/policies/{grant_id}/rollback-eip7702', dependencies=[Depends(authenticate)])
+async def rollback_eip7702_policy(grant_id: str, db=Depends(get_db)):
+    grant = await db.get(AutomaticGrant, grant_id)
+    if not grant or grant.chain_id != 57073:
+        raise HTTPException(404, 'Ink signing policy not found.')
+    try:
+        await adapter_change_guard(db, grant)
+        vault = CustodyVault()
+        path = vault.root / f'{grant.id}.policy.json'
+        backup = vault.root / f'{grant.id}.policy.json.previous'
+        if not backup.exists():
+            raise HTTPException(404, 'No previous Ink policy is available for rollback.')
+        current = vault.policy(grant)
+        previous = json.loads(private_read(backup))
+        if previous.get('grant_id') != grant.id or previous.get('user_id') != grant.user_id or previous.get('wallet_id') != grant.wallet_id:
+            raise HTTPException(409, 'Previous policy does not match this grant.')
+        if any(previous.get(key) != current.get(key) for key in current if key != 'account_adapter'):
+            raise HTTPException(409, 'Previous policy scope differs. Operator review is required.')
+        atomic_policy_replace(path, previous)
+        grant.context_hash = automatic.digest(previous)
+        try:
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            atomic_policy_replace(path, current)
+            raise
+        return {'status': 'rolled_back', 'policy_id': grant.id}
+    except HTTPException:
+        raise
+    except Exception:
+        await db.rollback()
+        raise HTTPException(409, 'Ink policy rollback failed. Operator review is required.') from None
 
 
 @app.post('/opensea/{wallet_id}/register',dependencies=[Depends(authenticate)])
