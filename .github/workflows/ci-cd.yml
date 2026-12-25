@@ -188,16 +188,15 @@ jobs:
       - name: Upload and deploy tested revision
         env:
           SSH_KEY: ${{ secrets.UBUNTU_SSH_KEY }}
-          SSH_HOST: ${{ secrets.UBUNTU_HOST }}
+          SSH_HOST: 18.132.206.248
           SSH_USER: ${{ secrets.UBUNTU_USER }}
-          KNOWN_HOSTS: ${{ secrets.UBUNTU_KNOWN_HOSTS }}
+          KNOWN_HOSTS: 18.132.206.248 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILnfCt5Hsrovb/7Nx2j3co0tYeSqbtnO2B54QWDiwYb0
           PUBLIC_URL: ${{ vars.MINTLY_PUBLIC_URL }}
         run: |
           set -euo pipefail
           : "${SSH_KEY:?Missing UBUNTU_SSH_KEY}"
           : "${SSH_HOST:?Missing UBUNTU_HOST}"
           : "${SSH_USER:?Missing UBUNTU_USER}"
-          : "${KNOWN_HOSTS:?Missing UBUNTU_KNOWN_HOSTS}"
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/mintly-key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts

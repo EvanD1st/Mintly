@@ -37,6 +37,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
   final _expiry = TextEditingController();
   late DateTime _mintAt;
   bool _consent = false, _busy = false, _advanced = false;
+  bool _inkPolicyRenewed = false;
   bool _customTime = false;
   Map<String, dynamic>? _review, _request;
   String? _error;
@@ -333,7 +334,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
   bool get _canRollbackInkPolicy =>
       widget.drop.chainId == 57073 &&
       _policy != null &&
-      (_error?.startsWith('Ink approval is ready.') ?? false);
+      _inkPolicyRenewed;
 
   Future<void> _renewInkPolicy() async {
     if (_busy || _policy == null) return;
@@ -368,6 +369,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
           .renewInkEip7702Policy(grantId);
       if (!mounted) return;
       setState(() {
+        _inkPolicyRenewed = result['changed'] != false;
         _review = null;
         _request = null;
         _consent = false;
@@ -415,6 +417,7 @@ class _AutomaticReviewState extends ConsumerState<AutomaticReviewScreen> {
           .rollbackInkEip7702Policy('${_policy!['id']}');
       if (!mounted) return;
       setState(() {
+        _inkPolicyRenewed = false;
         _review = null;
         _request = null;
         _consent = false;

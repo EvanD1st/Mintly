@@ -209,6 +209,13 @@ SeaDrop selector, fee recipient, exact stage/timing, recipient, quantity and cap
 The key must derive the linked address. Ordinary contracts are rejected. Existing
 EIP-7702 accounts require explicit `--account-mode eip7702-direct` provisioning,
 which pins the delegation and implementation hash. See [Robinhood adapter](robinhood-signer-adapter.md).
+For Ink, the authenticated automatic-mint review can renew a stale EOA adapter after
+the wallet owner confirms the exact change. The signer preserves the existing key,
+grant ID, contract scope, budget, task cap and expiry, and keeps the prior policy in
+the signer vault for rollback. Renewal is blocked while a mint is unresolved, a
+reservation remains, or Copy is active for that grant. Rollback has the same guards
+and restores only the prior adapter; it does not cancel a signed transaction or
+make a delegated wallet compatible with the old EOA adapter.
 The signer checks the active user, cancellation, policy expiry and chain state,
 estimates gas with 20% padding, checks balance including gas, simulates and
 rechecks expiry. Free mints still need ETH for gas. Robinhood uses Nitro's total
