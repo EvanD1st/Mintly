@@ -7,6 +7,12 @@ from app.config import settings
 from app.services.twikit_adapter import SourceUnavailable
 from app.services.daily_list_parser import is_daily_list
 
+
+# The production pool currently contains one operator session. Twscrape raises
+# NoAccountError when two queue requests try to claim that session at once, so
+# source polling must share one process-level provider lock.
+_PROVIDER_LOCK=asyncio.Lock()
+
 class TwscrapeSourceAdapter:
     @staticmethod
     def provider_backoff(path):
@@ -37,7 +43,9 @@ class TwscrapeSourceAdapter:
         backoff=self.provider_backoff(path)
         if backoff>0:
             raise SourceUnavailable('X requested a backoff; saved daily lists are retained until the provider reset.',backoff)
-        try:return await asyncio.wait_for(self._fetch(path,source_name,on_post,cursor=cursor,since=since,on_checkpoint=on_checkpoint),max(1,settings.X_DISCOVERY_TIMEOUT_SECONDS))
+        try:
+            async with _PROVIDER_LOCK:
+                return await asyncio.wait_for(self._fetch(path,source_name,on_post,cursor=cursor,since=since,on_checkpoint=on_checkpoint),max(1,settings.X_DISCOVERY_TIMEOUT_SECONDS))
         except SourceUnavailable:raise
         except Exception as error:
             name=type(error).__name__

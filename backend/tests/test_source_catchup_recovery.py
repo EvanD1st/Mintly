@@ -1,4 +1,5 @@
 """Recover an exhausted X cursor without losing saved posts or the catch-up boundary."""
+import asyncio
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -201,3 +202,26 @@ async def test_x_signing_parser_failure_is_identifiable_without_provider_secrets
     with pytest.raises(SourceUnavailable) as result:
         await adapter.fetch_posts('cassio_sch')
     assert str(result.value) == 'X discovery provider error (XClIdParseError); saved lists are retained.'
+
+
+async def test_provider_requests_share_one_session_lock(monkeypatch, tmp_path):
+    path = tmp_path/'accounts.db'
+    path.touch(mode=0o600)
+    monkeypatch.setattr(settings, 'X_DISCOVERY_ENABLED', True)
+    monkeypatch.setattr(settings, 'TWSCRAPE_ACCOUNTS_FILE', str(path))
+    adapter = TwscrapeSourceAdapter()
+    monkeypatch.setattr(adapter, 'provider_backoff', lambda path: 0)
+    active = 0
+    maximum = 0
+
+    async def fetch(*args, **kwargs):
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return []
+
+    monkeypatch.setattr(adapter, '_fetch', fetch)
+    await asyncio.gather(adapter.fetch_posts('lakzonevn'), adapter.fetch_posts('cassio_sch'))
+    assert maximum == 1

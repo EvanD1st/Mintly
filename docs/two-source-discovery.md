@@ -21,6 +21,9 @@ explicit UTC/WAT zone convert to WAT; ambiguous times remain unverified. Each
 source's price and phase claims are discovery information. Wallet eligibility
 and transaction terms still require independent verification. Entries without a
 supported automatic integration remain visible as informational cards.
+When the operator pool has one active X session, the two source polls share a
+provider lock so one source cannot consume the session while the other is being
+claimed.
 
 Daily alerts use one durable row per post/account/device, rather than per day.
 Publication is serialized using a discovery-only row lock, independent of mint
