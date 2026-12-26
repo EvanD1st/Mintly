@@ -81,5 +81,6 @@ and the specific provider reason. No customer task is rearmed during deployment.
 
 The captured November 1 list fixture was read from the authenticated X reader:
 https://x.com/Cassio_Sch/status/2116814511298519048 .
-The pagination adapter uses the pinned twscrape 0.20.1 raw timeline API:
-https://github.com/vladkens/twscrape/blob/v0.20.1/twscrape/api.py .
+The pagination adapter uses the pinned twscrape 0.21.1 raw timeline API. This
+version includes the current X client-transaction signing bundle parser:
+https://github.com/vladkens/twscrape/blob/v0.21.1/twscrape/api.py .

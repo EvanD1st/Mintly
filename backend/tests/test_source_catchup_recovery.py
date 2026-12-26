@@ -184,3 +184,20 @@ async def test_unexpected_provider_exception_does_not_expose_session_details(mon
     with pytest.raises(SourceUnavailable) as result:
         await adapter.fetch_posts('cassio_sch')
     assert str(result.value) == 'X discovery could not refresh (RuntimeError); saved lists are retained.'
+
+
+async def test_x_signing_parser_failure_is_identifiable_without_provider_secrets(monkeypatch, tmp_path):
+    path = tmp_path/'accounts.db'
+    path.touch(mode=0o600)
+    monkeypatch.setattr(settings, 'X_DISCOVERY_ENABLED', True)
+    monkeypatch.setattr(settings, 'TWSCRAPE_ACCOUNTS_FILE', str(path))
+    adapter = TwscrapeSourceAdapter()
+    monkeypatch.setattr(adapter, 'provider_backoff', lambda path: 0)
+
+    class XClIdParseError(Exception):
+        pass
+
+    monkeypatch.setattr(adapter, '_fetch', AsyncMock(side_effect=XClIdParseError('private response details')))
+    with pytest.raises(SourceUnavailable) as result:
+        await adapter.fetch_posts('cassio_sch')
+    assert str(result.value) == 'X discovery provider error (XClIdParseError); saved lists are retained.'

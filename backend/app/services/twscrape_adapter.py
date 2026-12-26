@@ -39,7 +39,13 @@ class TwscrapeSourceAdapter:
             raise SourceUnavailable('X requested a backoff; saved daily lists are retained until the provider reset.',backoff)
         try:return await asyncio.wait_for(self._fetch(path,source_name,on_post,cursor=cursor,since=since,on_checkpoint=on_checkpoint),max(1,settings.X_DISCOVERY_TIMEOUT_SECONDS))
         except SourceUnavailable:raise
-        except Exception as error:raise SourceUnavailable(f'X discovery could not refresh ({type(error).__name__}); saved lists are retained.') from None
+        except Exception as error:
+            name=type(error).__name__
+            # X changes its signing bundle independently of this service. Keep
+            # that provider failure visible without exposing cookies or headers.
+            if name in {'XClIdParseError','AbortReqError','ApiError','ValueError'}:
+                raise SourceUnavailable(f'X discovery provider error ({name}); saved lists are retained.') from None
+            raise SourceUnavailable(f'X discovery could not refresh ({name}); saved lists are retained.') from None
 
     async def _fetch(self,path,source_name='lakzonevn',on_post=None,*,cursor=None,since=None,on_checkpoint=None):
         from twscrape import API
