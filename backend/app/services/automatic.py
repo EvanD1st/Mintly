@@ -105,6 +105,11 @@ async def lock_copy_observation(db):
     """Serialize observation/cursor writes without blocking mint execution."""
     if db.bind.dialect.name == 'postgresql':
         await db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': 73918421})
+    else:
+        # SQLite has no advisory-lock equivalent and already serializes writes
+        # at the database level. Keep the old row lock so concurrent cursor
+        # updates remain deterministic in local and CI environments.
+        await lock_execution(db)
 
 
 def wei(value):
