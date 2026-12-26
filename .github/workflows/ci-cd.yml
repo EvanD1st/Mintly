@@ -148,7 +148,9 @@ jobs:
           channel: stable
           cache: true
       - run: |
-          sudo chmod 666 /dev/kvm
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm || true
+          fi
           cd mobile
           flutter pub get
           flutter build apk --debug
