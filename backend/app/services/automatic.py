@@ -14,7 +14,7 @@ import httpx
 from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 from web3 import AsyncWeb3
 
 from app.config import settings
@@ -99,6 +99,12 @@ async def lock_execution(db):
     insert = pg_insert if db.bind.dialect.name == 'postgresql' else sqlite_insert
     await db.execute(insert(AutomaticLock).values(id=1, revision=0).on_conflict_do_nothing(index_elements=['id']))
     await db.execute(update(AutomaticLock).where(AutomaticLock.id == 1).values(revision=AutomaticLock.revision + 1))
+
+
+async def lock_copy_observation(db):
+    """Serialize observation/cursor writes without blocking mint execution."""
+    if db.bind.dialect.name == 'postgresql':
+        await db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': 73918421})
 
 
 def wei(value):

@@ -95,7 +95,7 @@ async def process(db,watch,chain):
             results.append((key,event_id,result))
     finally:
         await web3.provider.disconnect()
-    await automatic.lock_execution(db)
+    await automatic.lock_copy_observation(db)
     await db.refresh(check)
     await db.refresh(watch)
     await db.refresh(wallet)

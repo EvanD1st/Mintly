@@ -60,6 +60,23 @@ async def test_expired_phase_skips_without_upstream_call(presale,monkeypatch):
         assert e.next_attempt_at is None and e.task_id is None
 
 
+async def test_stale_detected_event_is_terminalized_without_deleting_history(presale):
+    c,_,_,eid,_=await prepared_events(presale);lab=c['lab']
+    async with lab.factory() as db:
+        event=await db.get(CopyEvent,eid)
+        event.created_at=datetime.now(timezone.utc)-timedelta(days=2)
+        await db.commit()
+    async with lab.factory() as db:
+        changed=await copy_service.expire_stale_detected_events(db)
+        await db.commit()
+        event=await db.get(CopyEvent,eid)
+        assert changed == 1
+        assert event.status=='skipped'
+        assert event.last_error_category=='stale_event'
+        assert event.task_id is None
+        assert 'older than the automatic-copy window' in event.note
+
+
 async def test_temporary_422_retries_and_never_claims_ineligible(presale,monkeypatch):
     c,state,original,eid,o=await prepared_events(presale);lab=c['lab']
     from app.services.opensea import OpenSeaClient

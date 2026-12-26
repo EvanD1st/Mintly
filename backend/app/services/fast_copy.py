@@ -34,7 +34,7 @@ async def watches(factory, chain):
 async def record(factory, chain, observation, *, pending=False):
     """Persist before waking execution; canonical and pending paths share event IDs."""
     async with factory() as db:
-        await automatic.lock_execution(db)
+        await automatic.lock_copy_observation(db)
         rows = (await db.scalars(select(CopyWatch).where(CopyWatch.archived_at.is_(None),
             CopyWatch.address.ilike(observation['source_address'])))).all()
         ids = []
@@ -101,7 +101,7 @@ async def live_step(factory, chain, state):
             await record(factory,chain,observation)
         block = await web3.eth.get_block(head)
         async with factory() as db:
-            await automatic.lock_execution(db)
+            await automatic.lock_copy_observation(db)
             for target in targets:
                 watch = await db.get(CopyWatch,target['id'])
                 if not watch or watch.archived_at or chain not in watch.chains:
@@ -184,7 +184,7 @@ async def chain_loop(factory, chain):
                     ready(watch_id)
                 delay = 2
             except Exception:
-                log.warning('Live copy source check unavailable chain=%s',chain)
+                log.warning('Live copy source check unavailable chain=%s',chain,exc_info=True)
                 delay = min(30,delay*2)
             await asyncio.sleep(delay)
     async def pending():
@@ -199,7 +199,7 @@ async def chain_loop(factory, chain):
                 await stream(url,chain,state,queue)
                 delay = 5
             except Exception:
-                log.warning('Pending copy source feed unavailable chain=%s; confirmed discovery remains active',chain)
+                log.warning('Pending copy source feed unavailable chain=%s; confirmed discovery remains active',chain,exc_info=True)
             await asyncio.sleep(delay)
             delay = min(60,delay*2)
     async def consume():
@@ -233,7 +233,10 @@ async def chain_loop(factory, chain):
                         await copy_mints.process_copy_events(db,watch_id,chain)
                         await db.commit()
             except Exception:
-                log.warning('Early copy check deferred chain=%s; durable observations retained',chain)
+                item_kind = item[0] if item else 'unknown'
+                item_id = item[1] if item and len(item) > 1 else None
+                log.warning('Early copy check deferred chain=%s kind=%s id=%s; durable observations retained',
+                            chain,item_kind,item_id,exc_info=True)
             finally:
                 queue.task_done()
     await asyncio.gather(collect(),pending(),consume())

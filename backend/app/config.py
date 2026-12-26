@@ -91,6 +91,10 @@ class Settings(BaseSettings):
     ENABLE_COPY_MINTS: bool = False
     # Global pending detection uses existing copy limits; no new user setting.
     ENABLE_PENDING_COPY: bool = True
+    # Copy signals are useful only while they are recent. Older observations
+    # remain in history, but are terminalized instead of being retried forever.
+    COPY_EVENT_RECENCY_SECONDS: int = Field(default=86400, ge=3600, le=604800)
+    COPY_EVENT_CLEANUP_INTERVAL_SECONDS: int = Field(default=60, ge=10, le=3600)
     # Confirmed fallback includes the source block. Receipt finality is separate.
     COPY_ETHEREUM_SOURCE_CONFIRMATIONS: int = Field(default=2, ge=2, le=128)
     AUTOMATIC_RPC: str = 'http://127.0.0.1:18545'

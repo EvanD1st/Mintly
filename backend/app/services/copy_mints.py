@@ -5,7 +5,7 @@ import uuid
 from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 from fastapi import HTTPException
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from web3.exceptions import Web3RPCError
 from app.config import settings
 from app.models import CopyWatch, CopyRule, CopyEvent, MintTask, MintAuthorization, Drop, MintStage, ActivityEvent, CopyCheck
@@ -646,7 +646,7 @@ async def scan_watch(db, watch, chain):
     except Exception:
         previous, observations = dict(original), []
         previous.update(checked_at=datetime.now(timezone.utc).isoformat(), status='unavailable')
-    await automatic.lock_execution(db)
+    await automatic.lock_copy_observation(db)
     await db.refresh(watch)
     if watch.archived_at or chain not in watch.chains:
         return
@@ -681,10 +681,12 @@ async def process_copy_events(db,watch_id,chain):
     from app.services import mint_diagnostics
     from sqlalchemy import or_
     now=datetime.now(timezone.utc)
+    recent_cutoff = now - timedelta(seconds=settings.COPY_EVENT_RECENCY_SECONDS)
     ids=(await db.scalars(select(CopyEvent.id).where(CopyEvent.watch_id==watch_id,
         CopyEvent.status=='detected',CopyEvent.task_id.is_(None),CopyEvent.observation['chain_id'].as_integer()==chain,
+        CopyEvent.created_at >= recent_cutoff,
         or_(CopyEvent.next_attempt_at.is_(None),CopyEvent.next_attempt_at<=now)).order_by(
-            CopyEvent.observation['end'].as_integer(),CopyEvent.created_at,CopyEvent.id).limit(50))).all()
+            CopyEvent.created_at.desc(),CopyEvent.id).limit(50))).all()
     await db.commit()
     web3=await automatic.provider_for(chain)
     try:
@@ -698,6 +700,16 @@ async def process_copy_events(db,watch_id,chain):
                 await db.commit();continue
             now=datetime.now(timezone.utc)
             if event.next_attempt_at and aware(event.next_attempt_at)>now:
+                await db.commit();continue
+            source_timestamp = event.observation.get('timestamp')
+            if (event.observation.get('source_pending') is not True
+                    and isinstance(source_timestamp, int)
+                    and source_timestamp < int(recent_cutoff.timestamp())):
+                event.status='skipped'
+                event.note='Source activity was detected too late for automatic copying. No transaction sent.'
+                event.next_attempt_at=None
+                event.last_error_category='stale_event'
+                event.last_checked_at=now
                 await db.commit();continue
             rules=(await db.scalars(select(CopyRule).where(CopyRule.watch_id==watch_id,CopyRule.chain_id==chain,
                 CopyRule.status=='active',CopyRule.expires_at>now))).all()
@@ -789,3 +801,19 @@ async def process_copy_events(db,watch_id,chain):
                 if event.task_id or event.status=='skipped' or event.next_attempt_at:break
             await db.commit()
     finally:await web3.provider.disconnect()
+
+
+async def expire_stale_detected_events(db, now=None):
+    """Terminalize old signals without deleting their audit history."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=settings.COPY_EVENT_RECENCY_SECONDS)
+    result = await db.execute(update(CopyEvent).where(
+        CopyEvent.status == 'detected', CopyEvent.task_id.is_(None),
+        CopyEvent.created_at < cutoff).values(
+            status='skipped',
+            note='Source activity is older than the automatic-copy window. No transaction sent.',
+            last_error_category='stale_event',
+            next_attempt_at=None,
+            last_checked_at=now,
+            updated_at=now))
+    return int(result.rowcount or 0)
