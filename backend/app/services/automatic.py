@@ -108,15 +108,22 @@ async def provider(chain_id=None):
     reuse = settings.APP_ENV.lower() == 'production'
     if not reuse:
         errors = []
+        last_error = None
+        provider_class = AsyncWeb3.AsyncHTTPProvider
         for url in candidates:
-            web3 = AsyncWeb3(AsyncHTTPProvider(url, request_kwargs={'timeout': ClientTimeout(total=8)}))
+            web3 = AsyncWeb3(provider_class(url, request_kwargs={'timeout': ClientTimeout(total=8)}))
             try:
                 if await web3.eth.chain_id != chain_id:
                     raise ValueError('RPC chain mismatch')
                 return web3
             except BaseException as error:
+                last_error = error
                 errors.append(f'{urlparse(url).netloc}: {type(error).__name__}')
                 await web3.provider.disconnect()
+                if isinstance(error, ValueError) and str(error) == 'RPC chain mismatch':
+                    raise
+        if isinstance(last_error, ValueError) and str(last_error) == 'RPC chain mismatch':
+            raise last_error
         raise RuntimeError(f'All RPC endpoints unavailable for chain {chain_id}: {"; ".join(errors)}')
     cached = _PROVIDERS.get(chain_id)
     cached_url = _PROVIDER_URLS.get(chain_id)
@@ -136,6 +143,7 @@ async def provider(chain_id=None):
             except Exception:
                 log.debug('RPC provider close failed chain=%s', chain_id, exc_info=True)
         errors = []
+        last_error = None
         for url in candidates:
             web3 = AsyncWeb3(_ReusableHTTPProvider(url, request_kwargs={'timeout': ClientTimeout(total=8)}))
             try:
@@ -148,8 +156,13 @@ async def provider(chain_id=None):
                     log.warning('RPC failover selected chain=%s endpoint_index=%s', chain_id, candidates.index(url))
                 return web3
             except BaseException as error:
+                last_error = error
                 errors.append(f'{urlparse(url).netloc}: {type(error).__name__}')
                 await web3.provider.close()
+                if isinstance(error, ValueError) and str(error) == 'RPC chain mismatch':
+                    raise
+        if isinstance(last_error, ValueError) and str(last_error) == 'RPC chain mismatch':
+            raise last_error
         raise RuntimeError(f'All RPC endpoints unavailable for chain {chain_id}: {"; ".join(errors)}')
 
 
