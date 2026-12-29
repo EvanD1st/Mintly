@@ -77,6 +77,16 @@ def test_mainnet_needs_explicit_opt_in_and_https(monkeypatch):
     with pytest.raises(HTTPException): automatic.enabled()
 
 
+def test_rpc_candidates_include_configured_failover_and_prefer_healthy_endpoint(monkeypatch):
+    monkeypatch.setattr(settings, 'RPC_ROBINHOOD', 'https://primary.example')
+    monkeypatch.setattr(settings, 'RPC_ROBINHOOD_FALLBACKS', 'https://fallback.example, https://second.example')
+    monkeypatch.delitem(automatic._PREFERRED_RPC, 4663, raising=False)
+    assert automatic.rpc_candidates(4663) == [
+        'https://primary.example', 'https://fallback.example', 'https://second.example']
+    monkeypatch.setitem(automatic._PREFERRED_RPC, 4663, 'https://fallback.example')
+    assert automatic.rpc_candidates(4663)[0] == 'https://fallback.example'
+
+
 @pytest.mark.parametrize('chain_id', [1, 8453, 4663, 999, 33139, 57073])
 async def test_adapter_update_detection_covers_enabled_evm_networks(monkeypatch, chain_id):
     grant = SimpleNamespace(id='grant', chain_id=chain_id, status='enabled',

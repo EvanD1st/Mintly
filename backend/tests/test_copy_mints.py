@@ -179,6 +179,35 @@ async def test_failed_network_discovery_preserves_other_network_monitoring(copyi
     assert len(activity['events']) == 1 and activity['events'][0]['task_id'] is None
 
 
+async def test_historical_catchup_waits_for_live_confirmation_before_arming(copying, monkeypatch):
+    from unittest.mock import AsyncMock
+    c = copying; lab = c['lab']; chain = lab.w.eth.chain_id
+    await c['approve'](); await c['mint']()
+    real_process = copy_mints.process_copy_events
+    monkeypatch.setattr(copy_mints, 'process_copy_events', AsyncMock())
+    await c['scan']()
+    monkeypatch.setattr(copy_mints, 'process_copy_events', real_process)
+    async with lab.factory() as db:
+        watch = await db.get(CopyWatch, c['watch_id'])
+        cursor = dict(watch.cursors[str(chain)])
+        cursor['status'] = 'catching_up'
+        watch.cursors = {**watch.cursors, str(chain): cursor}
+        event = await db.scalar(select(CopyEvent).where(CopyEvent.watch_id == c['watch_id']))
+        assert event and event.status == 'detected'
+        await db.commit()
+        await real_process(db, c['watch_id'], chain)
+        await db.refresh(event)
+        assert event.task_id is None
+        assert event.last_error_category == 'historical_monitoring_incomplete'
+        assert 'live-confirmed' in event.note
+        event.observation = {**event.observation, 'source_live_confirmed': True}
+        event.next_attempt_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await db.commit()
+        await real_process(db, c['watch_id'], chain)
+        await db.refresh(event)
+        assert event.task_id and event.status == 'armed'
+
+
 async def test_pruned_source_history_does_not_block_later_verified_mints(copying, monkeypatch):
     from unittest.mock import AsyncMock
     from web3.exceptions import Web3RPCError

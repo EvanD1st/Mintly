@@ -53,6 +53,7 @@ class Settings(BaseSettings):
 
     # RPC Configuration
     RPC_ETHEREUM: str = "https://ethereum-rpc.publicnode.com"
+    RPC_ETHEREUM_FALLBACKS: str = "https://eth-mainnet.g.alchemy.com/public,https://1rpc.io/eth"
     RPC_ETHEREUM_WS: str = "wss://ethereum-rpc.publicnode.com"
     RPC_BASE_WS: str = "wss://base-rpc.publicnode.com"
     RPC_ROBINHOOD_WS: str = ""
@@ -60,11 +61,18 @@ class Settings(BaseSettings):
     RPC_APECHAIN_WS: str = ""
     RPC_INK_WS: str = ""
     RPC_BASE: str = "https://base-rpc.publicnode.com"
+    RPC_BASE_FALLBACKS: str = "https://mainnet.base.org"
     # Archive-capable HyperEVM RPC: copy verification requires historical calls.
     RPC_HYPEREVM: str = "https://rpc.hypurrscan.io"
+    RPC_HYPEREVM_FALLBACKS: str = "https://rpc.hyperliquid.xyz/evm"
     RPC_APECHAIN: str = "https://rpc.apechain.com/http"
+    RPC_APECHAIN_FALLBACKS: str = "https://apechain.rpc.thirdweb.com"
     RPC_INK: str = "https://rpc-gel.inkonchain.com"
+    RPC_INK_FALLBACKS: str = "https://ink.drpc.org"
     RPC_ROBINHOOD: str = "https://rpc.mainnet.chain.robinhood.com"
+    # Robinhood's public RPC is rate-limited; Pinax is listed by Robinhood as
+    # an additional infrastructure provider and is used as failover.
+    RPC_ROBINHOOD_FALLBACKS: str = "https://robinhood.rpc.pinax.network"
     RPC_ARBITRUM: str = "https://arb1.arbitrum.io/rpc"
     RPC_OPTIMISM: str = "https://mainnet.optimism.io"
     RPC_SEPOLIA: str = "https://rpc.sepolia.org"
@@ -95,6 +103,9 @@ class Settings(BaseSettings):
     # remain in history, but are terminalized instead of being retried forever.
     COPY_EVENT_RECENCY_SECONDS: int = Field(default=86400, ge=3600, le=604800)
     COPY_EVENT_CLEANUP_INTERVAL_SECONDS: int = Field(default=60, ge=10, le=3600)
+    COPY_SCAN_CONCURRENCY: int = Field(default=8, ge=1, le=32)
+    COPY_SCAN_BLOCKS: int = Field(default=1000, ge=100, le=2000)
+    COPY_HISTORY_RETRY_SECONDS: int = Field(default=30, ge=5, le=300)
     # Confirmed fallback includes the source block. Receipt finality is separate.
     COPY_ETHEREUM_SOURCE_CONFIRMATIONS: int = Field(default=2, ge=2, le=128)
     AUTOMATIC_RPC: str = 'http://127.0.0.1:18545'

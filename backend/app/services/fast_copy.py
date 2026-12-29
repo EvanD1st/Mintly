@@ -98,6 +98,7 @@ async def live_step(factory, chain, state):
                 observation = await copy_mints.observe(web3,chain,tx_hash,sender,contract)
             except (ValueError,KeyError):
                 continue
+            observation['source_live_confirmed'] = True
             await record(factory,chain,observation)
         block = await web3.eth.get_block(head)
         async with factory() as db:
@@ -184,6 +185,7 @@ async def chain_loop(factory, chain):
                     ready(watch_id)
                 delay = 2
             except Exception:
+                await automatic.invalidate_provider(chain)
                 log.warning('Live copy source check unavailable chain=%s',chain,exc_info=True)
                 delay = min(30,delay*2)
             await asyncio.sleep(delay)

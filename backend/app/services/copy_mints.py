@@ -592,7 +592,7 @@ async def discover_watch(watch, chain):
         last = previous.get('block', max(0, head - 2000))
         if previous.get('hash') and hex_value((await web3.eth.get_block(last)).hash) != previous['hash']:
             last = max(0, last - 24)
-        end = min(head, last + min(300, NETWORKS[chain].log_span))
+        end = min(head, last + min(settings.COPY_SCAN_BLOCKS, NETWORKS[chain].log_span))
         if end > last:
             logs = await web3.eth.get_logs({'address': SEADROP_V1_ADDRESS, 'fromBlock': last + 1, 'toBlock': end,
                 'topics': [SEADROP_MINT, None, '0x' + watch.address[2:].rjust(64, '0')]})
@@ -644,6 +644,7 @@ async def scan_watch(db, watch, chain):
         import asyncio
         previous, observations = await asyncio.wait_for(discover_watch(watch, chain), timeout=45)
     except Exception:
+        await automatic.invalidate_provider(chain)
         previous, observations = dict(original), []
         previous.update(checked_at=datetime.now(timezone.utc).isoformat(), status='unavailable')
     await automatic.lock_copy_observation(db)
@@ -723,6 +724,15 @@ async def process_copy_events(db,watch_id,chain):
                     event.note = 'Watching only on this network. No active copy approval. Open Copy > Manage to enable copying.'
                     event.last_error_category = 'copy_not_enabled'
                     event.last_checked_at = now
+                await db.commit();continue
+            cursor = watch.cursors.get(str(chain), {})
+            history_incomplete = cursor.get('status') in ('unavailable', 'catching_up')
+            live_confirmed = event.observation.get('source_live_confirmed') is True
+            if history_incomplete and not live_confirmed and event.observation.get('source_pending') is not True:
+                event.next_attempt_at = now + timedelta(seconds=settings.COPY_HISTORY_RETRY_SECONDS)
+                event.note = 'Historical source monitoring is still catching up. No transaction armed until the source is live-confirmed.'
+                event.last_error_category = 'historical_monitoring_incomplete'
+                event.last_checked_at = now
                 await db.commit();continue
             from app.services import free_copy
             end=max(aware(free_copy.deadline(event,r)) for r in rules)
