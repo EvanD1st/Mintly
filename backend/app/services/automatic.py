@@ -17,6 +17,7 @@ from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 from fastapi import HTTPException
 from sqlalchemy import select, update, text
+from aiohttp import ClientTimeout
 from web3 import AsyncWeb3
 from web3.providers import AsyncHTTPProvider
 
@@ -104,6 +105,19 @@ async def provider(chain_id=None):
     chain_id = settings.AUTOMATIC_CHAIN_ID if chain_id is None else chain_id
     enabled(chain_id)
     candidates = rpc_candidates(chain_id)
+    reuse = settings.APP_ENV.lower() == 'production'
+    if not reuse:
+        errors = []
+        for url in candidates:
+            web3 = AsyncWeb3(AsyncHTTPProvider(url, request_kwargs={'timeout': ClientTimeout(total=8)}))
+            try:
+                if await web3.eth.chain_id != chain_id:
+                    raise ValueError('RPC chain mismatch')
+                return web3
+            except BaseException as error:
+                errors.append(f'{urlparse(url).netloc}: {type(error).__name__}')
+                await web3.provider.disconnect()
+        raise RuntimeError(f'All RPC endpoints unavailable for chain {chain_id}: {"; ".join(errors)}')
     cached = _PROVIDERS.get(chain_id)
     cached_url = _PROVIDER_URLS.get(chain_id)
     if cached is not None and cached_url in candidates:
@@ -123,7 +137,7 @@ async def provider(chain_id=None):
                 log.debug('RPC provider close failed chain=%s', chain_id, exc_info=True)
         errors = []
         for url in candidates:
-            web3 = AsyncWeb3(_ReusableHTTPProvider(url, request_kwargs={'timeout': 8}))
+            web3 = AsyncWeb3(_ReusableHTTPProvider(url, request_kwargs={'timeout': ClientTimeout(total=8)}))
             try:
                 if await web3.eth.chain_id != chain_id:
                     raise ValueError('RPC chain mismatch')
