@@ -18,7 +18,7 @@ async def step(session_factory=AsyncSessionLocal):
         watches = (await db.scalars(select(CopyWatch).where(CopyWatch.archived_at.is_(None))
             .order_by(CopyWatch.updated_at, CopyWatch.id).limit(100))).all()
         pairs = [(watch.id, chain) for watch in watches for chain in watch.chains]
-    slots = asyncio.Semaphore(4)
+    slots = asyncio.Semaphore(settings.COPY_SCAN_CONCURRENCY)
     async def scan_pair(watch_id, chain):
         async with slots:
             try:

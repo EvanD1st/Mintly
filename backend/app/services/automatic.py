@@ -2,8 +2,10 @@
 
 Local chain and Sepolia; Robinhood requires a separate explicit opt-in.
 """
+import asyncio
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -15,7 +17,9 @@ from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 from fastapi import HTTPException
 from sqlalchemy import select, update, text
+from aiohttp import ClientTimeout
 from web3 import AsyncWeb3
+from web3.providers import AsyncHTTPProvider
 
 from app.config import settings
 from app.services.networks import symbol
@@ -27,6 +31,29 @@ from app.services.signer.base import SEADROP_V1_ADDRESS, MINT_PUBLIC_SELECTOR
 
 MODE = 'custodial_v1'
 from app.services.mint_lifecycle import TERMINAL
+
+log = logging.getLogger('mintly.rpc')
+_PROVIDERS = {}
+_PROVIDER_URLS = {}
+_PROVIDER_LOCKS = {}
+_PREFERRED_RPC = {}
+
+
+class _ReusableHTTPProvider(AsyncHTTPProvider):
+    """One long-lived HTTP provider per chain/process.
+
+    Web3 8 creates a thread pool for every AsyncHTTPProvider. The normal
+    disconnect method closes sessions but does not shut that pool down, so
+    creating a provider per scan eventually exhausts the process thread limit.
+    Callers may still invoke ``disconnect``; it is deliberately a no-op for
+    the shared provider. ``close`` is used when the provider is retired.
+    """
+
+    async def disconnect(self):
+        return None
+
+    async def close(self):
+        return await super().disconnect()
 
 
 def digest(value):
@@ -41,6 +68,20 @@ def rpc_for(chain_id):
     return getattr(settings, network.rpc_setting) if network else ''
 
 
+def rpc_candidates(chain_id):
+    primary = rpc_for(chain_id)
+    from app.services.networks import NETWORKS
+    network = NETWORKS.get(chain_id)
+    raw = getattr(settings, f'{network.rpc_setting}_FALLBACKS', '') if network else ''
+    candidates = [u.strip() for u in str(raw or '').split(',') if u.strip()]
+    result = []
+    preferred = _PREFERRED_RPC.get(chain_id)
+    for url in [preferred, primary, *candidates]:
+        if url and url not in result:
+            result.append(url)
+    return result
+
+
 def enabled(chain_id=None):
     chain_id = settings.AUTOMATIC_CHAIN_ID if chain_id is None else chain_id
     if not settings.ENABLE_CUSTODIAL_AUTOMATIC:
@@ -49,30 +90,104 @@ def enabled(chain_id=None):
     permitted = {n.chain_id: getattr(settings, n.opt_in) for n in NETWORKS.values() if n.opt_in}
     if chain_id not in (31337, 11155111) and not permitted.get(chain_id, False):
         raise HTTPException(409, 'Automatic execution is disabled for this network.')
-    parsed = urlparse(rpc_for(chain_id))
+    candidates = rpc_candidates(chain_id)
+    if not candidates:
+        raise HTTPException(409, 'No RPC endpoint is configured for this network.')
+    parsed = urlparse(candidates[0])
     if chain_id == 31337:
         if parsed.hostname not in ('127.0.0.1', 'localhost', 'evm') or parsed.scheme != 'http':
             raise HTTPException(409, 'Local automatic execution requires an isolated local RPC.')
-    elif parsed.scheme != 'https':
+    elif any(urlparse(url).scheme != 'https' for url in candidates):
         raise HTTPException(409, 'Remote automatic execution requires HTTPS RPC.')
 
 
 async def provider(chain_id=None):
     chain_id = settings.AUTOMATIC_CHAIN_ID if chain_id is None else chain_id
     enabled(chain_id)
-    web3 = AsyncWeb3(AsyncWeb3.AsyncHTTPProvider(rpc_for(chain_id), request_kwargs={'timeout': 8}))
-    try:
-        if await web3.eth.chain_id != chain_id:
-            raise ValueError('RPC chain mismatch')
-        return web3
-    except BaseException:
-        await web3.provider.disconnect()
-        raise
+    candidates = rpc_candidates(chain_id)
+    reuse = settings.APP_ENV.lower() == 'production'
+    if not reuse:
+        errors = []
+        last_error = None
+        provider_class = AsyncWeb3.AsyncHTTPProvider
+        for url in candidates:
+            web3 = AsyncWeb3(provider_class(url, request_kwargs={'timeout': ClientTimeout(total=8)}))
+            try:
+                if await web3.eth.chain_id != chain_id:
+                    raise ValueError('RPC chain mismatch')
+                return web3
+            except BaseException as error:
+                last_error = error
+                errors.append(f'{urlparse(url).netloc}: {type(error).__name__}')
+                await web3.provider.disconnect()
+                if isinstance(error, ValueError) and str(error) == 'RPC chain mismatch':
+                    raise
+        if isinstance(last_error, ValueError) and str(last_error) == 'RPC chain mismatch':
+            raise last_error
+        raise RuntimeError(f'All RPC endpoints unavailable for chain {chain_id}: {"; ".join(errors)}')
+    cached = _PROVIDERS.get(chain_id)
+    cached_url = _PROVIDER_URLS.get(chain_id)
+    if cached is not None and cached_url in candidates:
+        return cached
+    lock = _PROVIDER_LOCKS.setdefault(chain_id, asyncio.Lock())
+    async with lock:
+        cached = _PROVIDERS.get(chain_id)
+        cached_url = _PROVIDER_URLS.get(chain_id)
+        if cached is not None and cached_url in candidates:
+            return cached
+        if cached is not None:
+            _PROVIDERS.pop(chain_id, None)
+            _PROVIDER_URLS.pop(chain_id, None)
+            try:
+                await cached.provider.close()
+            except Exception:
+                log.debug('RPC provider close failed chain=%s', chain_id, exc_info=True)
+        errors = []
+        last_error = None
+        for url in candidates:
+            web3 = AsyncWeb3(_ReusableHTTPProvider(url, request_kwargs={'timeout': ClientTimeout(total=8)}))
+            try:
+                if await web3.eth.chain_id != chain_id:
+                    raise ValueError('RPC chain mismatch')
+                _PROVIDERS[chain_id] = web3
+                _PROVIDER_URLS[chain_id] = url
+                _PREFERRED_RPC[chain_id] = url
+                if url != candidates[0]:
+                    log.warning('RPC failover selected chain=%s endpoint_index=%s', chain_id, candidates.index(url))
+                return web3
+            except BaseException as error:
+                last_error = error
+                errors.append(f'{urlparse(url).netloc}: {type(error).__name__}')
+                await web3.provider.close()
+                if isinstance(error, ValueError) and str(error) == 'RPC chain mismatch':
+                    raise
+        if isinstance(last_error, ValueError) and str(last_error) == 'RPC chain mismatch':
+            raise last_error
+        raise RuntimeError(f'All RPC endpoints unavailable for chain {chain_id}: {"; ".join(errors)}')
 
 
 async def provider_for(chain_id):
     # Preserve the default provider boundary used by local integration fixtures.
     return await provider() if chain_id == settings.AUTOMATIC_CHAIN_ID else await provider(chain_id)
+
+
+async def invalidate_provider(chain_id, web3=None):
+    lock = _PROVIDER_LOCKS.setdefault(chain_id, asyncio.Lock())
+    async with lock:
+        current = _PROVIDERS.get(chain_id)
+        if current is None or (web3 is not None and current is not web3):
+            return
+        _PROVIDERS.pop(chain_id, None)
+        _PROVIDER_URLS.pop(chain_id, None)
+        try:
+            await current.provider.close()
+        except Exception:
+            log.debug('RPC provider close failed chain=%s', chain_id, exc_info=True)
+
+
+async def shutdown_providers():
+    for chain_id in list(_PROVIDERS):
+        await invalidate_provider(chain_id)
 
 
 async def signer_ready(grant_id):
